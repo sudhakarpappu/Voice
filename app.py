@@ -85,6 +85,7 @@ async def call_timeout_monitor(websocket, stream_sid):
         # If active speech hasn't begun and it sits dead for 14 seconds
         if not state["user_started_speaking"] and (current_time - state["last_activity_time"]) >= 14.0:
             print(f"\n[MONEY SAVER] Session {stream_sid} went idle. Terminating connection leg.")
+            state["call_status"] = "idle_timeout"
             try:
                 await websocket.close()
             except Exception:
@@ -96,6 +97,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
     await websocket.accept()
     print("\n[SYSTEM] Call line handshaked from Exotel!")
     stream_sid = None
+    call_status = "disconnected"  # default if the loop exits without an explicit outcome
 
     try:
         while True:
@@ -116,6 +118,8 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "last_activity_time": asyncio.get_event_loop().time(),
                     "monitor_task": asyncio.create_task(call_timeout_monitor(websocket, stream_sid))
                 }
+
+                await database.create_call(stream_sid)
 
                 # Fire the opening questionnaire item
                 await speak_to_phone(websocket, stream_sid, QUESTIONS[0]["text"])
@@ -141,6 +145,12 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     if len(transcribed_text.strip()) > 1:
                         print(f"[RAW TRANSCRIPTION]: {transcribed_text}")
                         current_field = QUESTIONS[state["current_q_index"]]["field"]
+                        current_question_text = QUESTIONS[state["current_q_index"]]["text"]
+
+                        await database.add_call_turn(
+                            stream_sid, state["current_q_index"], current_field,
+                            current_question_text, transcribed_text,
+                        )
 
                         # Kick off extraction + DB save in the background so it doesn't
                         # delay the next spoken question (LLM call isn't needed to continue the flow)
@@ -160,6 +170,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                         else:
                             # Make sure the final answer is actually saved before hanging up
                             await extract_task
+                            call_status = "completed"
                             # Full question flow finished successfully
                             await speak_to_phone(websocket, stream_sid, "ನಿಮ್ಮ ಎಲ್ಲಾ ಉತ್ತರಗಳು ಸೇವ್ ಆಗಿವೆ. ತುಂಬಾ ಧನ್ಯವಾದಗಳು, ನಮಸ್ಕಾರ!")
                             await asyncio.sleep(2.0)
@@ -174,6 +185,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
 
             elif event_type == "stop":
                 print(f"\n[SYSTEM] Call hung up by user for session {stream_sid}")
+                call_status = "ended_by_caller"
                 break
 
     except (fastapi.WebSocketDisconnect, RuntimeError):
@@ -184,9 +196,12 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
         # Clear out thread allocations memory tracking loops cleanly
         if stream_sid in session_states:
             state = session_states[stream_sid]
+            call_status = state.get("call_status", call_status)
             if not state["monitor_task"].done():
                 state["monitor_task"].cancel()
             del session_states[stream_sid]
+        if stream_sid:
+            await database.finish_call(stream_sid, call_status)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=5001)
