@@ -13,7 +13,7 @@ async def get_pool():
     return _pool
 
 async def init_db():
-    """Creates the feedback table if it doesn't exist yet"""
+    """Creates the feedback, calls, and call_turns tables if they don't exist yet"""
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute('''
@@ -28,7 +28,55 @@ async def init_db():
                 timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
-    print("[DATABASE] Postgres table initialized successfully.")
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS calls (
+                id SERIAL PRIMARY KEY,
+                stream_sid TEXT UNIQUE NOT NULL,
+                status TEXT NOT NULL DEFAULT 'in_progress',
+                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                ended_at TIMESTAMP
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS call_turns (
+                id SERIAL PRIMARY KEY,
+                stream_sid TEXT NOT NULL REFERENCES calls(stream_sid),
+                turn_index INTEGER NOT NULL,
+                field TEXT NOT NULL,
+                question_text TEXT NOT NULL,
+                raw_transcript TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+    print("[DATABASE] Postgres tables initialized successfully.")
+
+async def create_call(stream_sid):
+    """Registers a call the moment it starts, so abandoned calls are still logged"""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO calls (stream_sid, status) VALUES ($1, 'in_progress') ON CONFLICT (stream_sid) DO NOTHING",
+            stream_sid,
+        )
+
+async def add_call_turn(stream_sid, turn_index, field, question_text, raw_transcript):
+    """Records one asked-question/answered-transcript pair for the internal log"""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO call_turns (stream_sid, turn_index, field, question_text, raw_transcript) "
+            "VALUES ($1, $2, $3, $4, $5)",
+            stream_sid, turn_index, field, question_text, raw_transcript,
+        )
+
+async def finish_call(stream_sid, status):
+    """Marks a call's final outcome when the connection ends"""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE calls SET status = $1, ended_at = CURRENT_TIMESTAMP WHERE stream_sid = $2",
+            status, stream_sid,
+        )
 
 async def save_teacher_data(stream_sid, data_dict):
     """Saves or updates teacher phone logs cleanly"""
