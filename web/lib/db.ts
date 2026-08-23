@@ -10,7 +10,24 @@ export type CallSummary = {
   name_english: string | null;
 };
 
+// A call can get stuck at status='in_progress' forever if the caller's
+// connection drops abruptly (no "stop" event, no idle-timeout close) --
+// on Vercel this can terminate the function before our own cleanup code
+// runs. Sweep these into "abandoned" so the log doesn't show phantom
+// live calls indefinitely.
+const STALE_IN_PROGRESS_MINUTES = 5;
+
+async function sweepStaleCalls(): Promise<void> {
+  await sql`
+    UPDATE calls
+    SET status = 'abandoned', ended_at = NOW()
+    WHERE status = 'in_progress'
+      AND started_at < NOW() - (${STALE_IN_PROGRESS_MINUTES} || ' minutes')::interval
+  `;
+}
+
 export async function getCalls(): Promise<CallSummary[]> {
+  await sweepStaleCalls();
   const rows = await sql`
     SELECT
       calls.stream_sid,
