@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Image from "next/image";
 
 export default function LoginPage() {
   const [password, setPassword] = useState("");
@@ -25,7 +26,8 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center">
+    <div className="flex min-h-screen flex-col items-center justify-center gap-8">
+      <Image src="/brand/vika-logo.png" alt="Vismaya Kalike" width={220} height={47} priority />
       <form onSubmit={handleSubmit} className="w-full max-w-sm space-y-4 rounded-lg border p-6">
         <h1 className="text-lg font-semibold">Internal access</h1>
         <input
@@ -33,11 +35,14 @@ export default function LoginPage() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           placeholder="Password"
-          className="w-full rounded border px-3 py-2"
+          className="w-full rounded border px-3 py-2 outline-none focus:ring-2 focus:ring-ring"
           autoFocus
         />
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <button type="submit" className="w-full rounded bg-black px-3 py-2 text-white">
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <button
+          type="submit"
+          className="w-full rounded bg-primary px-3 py-2 text-primary-foreground transition-opacity hover:opacity-90"
+        >
           Sign in
         </button>
       </form>
