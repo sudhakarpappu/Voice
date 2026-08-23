@@ -46,7 +46,7 @@ def text_to_speech(text_prompt):
         response = sarvam_client.text_to_speech.convert(
             model="bulbul:v3",
             text=text_prompt,
-            target_language_code="ta-IN",
+            target_language_code="kn-IN",
             speaker="shubh"
         )
         high_res_bytes = base64.b64decode(response.audios[0])
