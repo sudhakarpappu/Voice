@@ -20,6 +20,17 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Deploying / Required Environment Variables
+
+This is a separate Vercel deployment from the Python backend. The following environment variables must be set for both local development and production/preview deployments:
+
+- **`DATABASE_URL`** — Neon Postgres connection string shared with the Python backend. This app queries call logs from the same database.
+- **`INTERNAL_PASSWORD`** — Shared password protecting the `/internal/*` routes (see `middleware.ts` and `app/api/internal-login/route.ts`).
+
+**For local development:** Create a `web/.env.local` file (gitignored) and set both variables there.
+
+**For Vercel:** Set both variables in the Vercel project dashboard under Settings > Environment Variables, or use `vercel env add` from the CLI. They should be added to all three environments (Production, Preview, Development).
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:
