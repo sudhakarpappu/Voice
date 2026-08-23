@@ -1,4 +1,5 @@
 import { neon } from "@neondatabase/serverless";
+import { randomBytes } from "crypto";
 
 const sql = neon(process.env.DATABASE_URL!);
 
@@ -61,8 +62,84 @@ export async function getCallDetail(streamSid: string) {
     ORDER BY turn_index ASC
   `;
   const [feedback] = await sql`
-    SELECT name_tamil, name_english, hours_taught, students_count, impact_story
+    SELECT name_tamil, name_english, hours_taught, students_count, impact_story, published_slug, published_at
     FROM feedback WHERE stream_sid = ${streamSid}
   `;
   return { call, turns: turns as CallTurn[], feedback };
+}
+
+export async function publishStory(streamSid: string): Promise<string> {
+  const slug = randomBytes(6).toString("base64url");
+  await sql`
+    UPDATE feedback
+    SET published_slug = ${slug}, published_at = NOW()
+    WHERE stream_sid = ${streamSid}
+  `;
+  return slug;
+}
+
+export async function unpublishStory(streamSid: string): Promise<void> {
+  await sql`
+    UPDATE feedback
+    SET published_slug = NULL, published_at = NULL
+    WHERE stream_sid = ${streamSid}
+  `;
+}
+
+export type PublishedStory = {
+  slug: string;
+  name_english: string;
+  hours_taught: number | null;
+  students_count: number | null;
+  impact_story: string | null;
+  published_at: string;
+};
+
+export async function getPublishedStoryBySlug(slug: string): Promise<PublishedStory | null> {
+  const [row] = await sql`
+    SELECT published_slug as slug, name_english, hours_taught, students_count, impact_story, published_at
+    FROM feedback
+    WHERE published_slug = ${slug}
+  `;
+  return (row as PublishedStory) ?? null;
+}
+
+export type AggregateStats = {
+  total_responses: number;
+  total_hours: number;
+  total_students: number;
+};
+
+export async function getAggregateStats(): Promise<AggregateStats> {
+  const [row] = await sql`
+    SELECT
+      COUNT(*) FILTER (WHERE name_english IS NOT NULL) as total_responses,
+      COALESCE(SUM(hours_taught), 0) as total_hours,
+      COALESCE(SUM(students_count), 0) as total_students
+    FROM feedback
+  `;
+  return {
+    total_responses: Number(row.total_responses),
+    total_hours: Number(row.total_hours),
+    total_students: Number(row.total_students),
+  };
+}
+
+export type FeaturedStory = {
+  stream_sid: string;
+  slug: string;
+  name_english: string;
+  impact_story: string | null;
+  published_at: string;
+};
+
+export async function getFeaturedStories(limit = 5): Promise<FeaturedStory[]> {
+  const rows = await sql`
+    SELECT stream_sid, published_slug as slug, name_english, impact_story, published_at
+    FROM feedback
+    WHERE published_slug IS NOT NULL
+    ORDER BY published_at DESC
+    LIMIT ${limit}
+  `;
+  return rows as FeaturedStory[];
 }
