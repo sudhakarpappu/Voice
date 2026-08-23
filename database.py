@@ -29,6 +29,12 @@ async def init_db():
             )
         ''')
         await conn.execute('''
+            ALTER TABLE feedback ADD COLUMN IF NOT EXISTS published_slug TEXT UNIQUE
+        ''')
+        await conn.execute('''
+            ALTER TABLE feedback ADD COLUMN IF NOT EXISTS published_at TIMESTAMP
+        ''')
+        await conn.execute('''
             CREATE TABLE IF NOT EXISTS calls (
                 id SERIAL PRIMARY KEY,
                 stream_sid TEXT UNIQUE NOT NULL,
