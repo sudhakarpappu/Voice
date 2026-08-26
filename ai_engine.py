@@ -23,30 +23,31 @@ sarvam_client = SarvamAI(api_subscription_key=SARVAM_KEY)
 # This ensures it stays alive in memory across the entire duration of the phone call!
 openrouter_client = OpenRouter(api_key=OPENROUTER_KEY)
 
-def speech_to_text(audio_data):
+def speech_to_text(audio_data, language_code=None):
     """Transcribes telephony audio in memory using Sarvam Saaras"""
     try:
         wav_file_bytes = audio_utils.add_wav_header(audio_data, sample_rate=8000, bits_per_sample=16, channels=1)
         audio_io = io.BytesIO(wav_file_bytes)
         audio_io.name = "input.wav"
-        
+
         response = sarvam_client.speech_to_text.transcribe(
             file=audio_io,
             model="saaras:v3",
-            mode="transcribe"
+            mode="transcribe",
+            language_code=language_code,
         )
         return response.transcript
     except Exception as e:
         print(f"[AI ERROR] STT Request failed: {e}")
         return ""
 
-def text_to_speech(text_prompt):
+def text_to_speech(text_prompt, target_language_code="kn-IN"):
     """Generates phone-optimized base64 PCM frames via Sarvam Bulbul"""
     try:
         response = sarvam_client.text_to_speech.convert(
             model="bulbul:v3",
             text=text_prompt,
-            target_language_code="kn-IN",
+            target_language_code=target_language_code,
             speaker="shubh"
         )
         high_res_bytes = base64.b64decode(response.audios[0])
