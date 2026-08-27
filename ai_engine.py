@@ -101,3 +101,55 @@ def normalize_and_extract_data(field_type, raw_text):
     except Exception as e:
         print(f"[AI ERROR] OpenRouter extraction execution failed: {e}")
         return None
+
+
+LANGUAGE_NAMES = {"ta-IN": "Tamil", "kn-IN": "Kannada"}
+
+FOLLOWUP_TOPICS = {
+    "hours": "how many hours they taught this week",
+    "students": "how many total students they teach",
+    "story": "a specific, concrete story about something good that happened with their students",
+}
+
+def judge_answer(field, transcript, followup_count, language_code):
+    """Judges whether a caller's answer needs a natural follow-up question.
+    Returns {'needs_followup': bool, 'followup_text': str|None}, or None on
+    any failure -- callers must treat None as 'no follow-up' (fail open)."""
+    if field not in FOLLOWUP_TOPICS:
+        return None
+
+    try:
+        TARGET_MODEL = "openrouter/free"
+        language_label = LANGUAGE_NAMES.get(language_code, "the caller's language")
+        topic = FOLLOWUP_TOPICS[field]
+
+        prompt = (
+            f"You are reviewing a teacher's spoken phone-survey answer about {topic}. "
+            f"Everything they've said on this question so far: '{transcript}'. "
+            f"They have already been asked {followup_count} follow-up question(s) on this topic. "
+            f"Decide if the answer is specific and usable, or too vague/incomplete and worth one natural follow-up. "
+            f"Respond strictly with a single valid JSON object using keys 'needs_followup' (boolean) and "
+            f"'followup_text' (a short, warm, casual spoken-{language_label} follow-up question written in "
+            f"{language_label} script, or null when needs_followup is false). "
+            f'Example: {{"needs_followup": true, "followup_text": "..."}}. '
+            f"Do not include markdown code fences or conversational text."
+        )
+
+        response = openrouter_client.chat.send(
+            model=TARGET_MODEL,
+            messages=[{"role": "user", "content": prompt}]
+        )
+        result_text = response.choices[0].message.content.strip()
+        cleaned_json = result_text.replace("```json", "").replace("```", "").strip()
+        parsed = json.loads(cleaned_json)
+
+        if not isinstance(parsed, dict) or "needs_followup" not in parsed:
+            return None
+
+        return {
+            "needs_followup": bool(parsed.get("needs_followup")),
+            "followup_text": parsed.get("followup_text") or None,
+        }
+    except Exception as e:
+        print(f"[AI ERROR] judge_answer failed for field '{field}': {e}")
+        return None
