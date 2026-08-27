@@ -56,6 +56,9 @@ FILLER_TEXT = _lang["filler_text"]
 CLOSING_TEXT = _lang["closing_text"]
 SARVAM_LANG_CODE = _lang["sarvam_code"]
 
+FOLLOWUP_ELIGIBLE_FIELDS = {"hours", "students", "story"}
+MAX_FOLLOWUPS = 2
+
 # Track metrics cleanly per workspace connection thread
 session_states = {}
 
@@ -127,6 +130,33 @@ async def speak_to_phone(websocket, stream_sid, text_prompt):
     print(f"[BOT TTS] Outbound Speech: {text_prompt}")
     await stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes)
 
+async def advance_to_next_topic(websocket, stream_sid, state):
+    """Moves past the current topic: resets per-topic follow-up state, then speaks
+    the next question or, if this was the last topic, the closing message and waits
+    for pending background tasks. Returns True when the call is complete, False when
+    it should keep listening. Assumes the caller already queued any DB/extraction
+    work for the topic just finished."""
+    state["current_q_index"] += 1
+    state["followup_count"] = 0
+    state["topic_transcripts"] = []
+
+    await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
+
+    if state["current_q_index"] < len(QUESTIONS):
+        next_text = QUESTIONS[state["current_q_index"]]["text"]
+        state["last_spoken_text"] = next_text
+        await speak_to_phone(websocket, stream_sid, next_text)
+        state["audio_buffer"].clear()
+        state["is_processing_api"] = False
+        state["user_started_speaking"] = False
+        state["last_activity_time"] = asyncio.get_event_loop().time()
+        return False
+
+    await speak_to_phone(websocket, stream_sid, CLOSING_TEXT)
+    await asyncio.sleep(2.0)
+    await asyncio.gather(*state["pending_bg_tasks"], return_exceptions=True)
+    return True
+
 async def call_timeout_monitor(websocket, stream_sid):
     """Ensures lines hang up automatically if a caller drops or stays silent for too long"""
     while stream_sid in session_states:
@@ -172,6 +202,9 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "last_activity_time": asyncio.get_event_loop().time(),
                     "monitor_task": asyncio.create_task(call_timeout_monitor(websocket, stream_sid)),
                     "pending_bg_tasks": [],
+                    "followup_count": 0,
+                    "topic_transcripts": [],
+                    "last_spoken_text": QUESTIONS[0]["text"],
                 }
 
                 await database.create_call(stream_sid)
@@ -205,39 +238,68 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     current_field = QUESTIONS[current_q_index]["field"]
                     current_question_text = QUESTIONS[current_q_index]["text"]
 
-                    # Transcription, turn logging, and extraction all run in the
-                    # background -- the next question doesn't depend on any of it,
-                    # so it no longer has to wait on a Sarvam round trip to be spoken.
-                    bg_task = asyncio.create_task(
-                        transcribe_and_save(stream_sid, current_q_index, current_field, current_question_text, audio_snapshot)
-                    )
-                    state["pending_bg_tasks"].append(bg_task)
-
-                    # Advance internal index tracking to look towards next question step
-                    state["current_q_index"] += 1
-
-                    # A short cached acknowledgement covers the moment VAD's silence
-                    # confirmation takes, since the real question's TTS still has to render.
-                    await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
-
-                    if state["current_q_index"] < len(QUESTIONS):
-                        # Prompt the subsequent block entry down the WebSocket channel
-                        await speak_to_phone(websocket, stream_sid, QUESTIONS[state["current_q_index"]]["text"])
-                        # Caller-side audio keeps arriving (and accumulating) the whole
-                        # time the filler + next question were playing -- discard it so
-                        # VAD evaluates the caller's actual answer, not stray crosstalk.
-                        state["audio_buffer"].clear()
-                        state["is_processing_api"] = False
-                        state["user_started_speaking"] = False
-                        state["last_activity_time"] = asyncio.get_event_loop().time()
+                    if current_field not in FOLLOWUP_ELIGIBLE_FIELDS:
+                        # Transcription, turn logging, and extraction all run in the
+                        # background -- the next question doesn't depend on any of it,
+                        # so it no longer has to wait on a Sarvam round trip to be spoken.
+                        bg_task = asyncio.create_task(
+                            transcribe_and_save(stream_sid, current_q_index, current_field, current_question_text, audio_snapshot)
+                        )
+                        state["pending_bg_tasks"].append(bg_task)
+                        call_complete = await advance_to_next_topic(websocket, stream_sid, state)
                     else:
+                        # Follow-up-eligible field: STT is awaited (not backgrounded),
+                        # since this turn genuinely needs the transcript to decide
+                        # what to say next -- an accepted, short pause.
+                        transcribed_text = await asyncio.to_thread(ai_engine.speech_to_text, audio_snapshot, SARVAM_LANG_CODE)
+
+                        if len(transcribed_text.strip()) <= 1:
+                            # Noise, not even a vague answer -- re-listen without
+                            # counting it as a follow-up or losing topic progress.
+                            state["audio_buffer"].clear()
+                            state["is_processing_api"] = False
+                            state["user_started_speaking"] = False
+                            state["last_activity_time"] = asyncio.get_event_loop().time()
+                            call_complete = False
+                        else:
+                            print(f"[RAW TRANSCRIPTION]: {transcribed_text}")
+                            state["topic_transcripts"].append(transcribed_text)
+                            await database.add_call_turn(
+                                stream_sid, current_q_index, current_field, state["last_spoken_text"], transcribed_text
+                            )
+
+                            combined_transcript = " ".join(state["topic_transcripts"])
+                            judgment = await asyncio.to_thread(
+                                ai_engine.judge_answer, current_field, combined_transcript,
+                                state["followup_count"], SARVAM_LANG_CODE,
+                            )
+
+                            if (
+                                judgment
+                                and judgment.get("needs_followup")
+                                and judgment.get("followup_text")
+                                and state["followup_count"] < MAX_FOLLOWUPS
+                            ):
+                                followup_text = judgment["followup_text"]
+                                state["followup_count"] += 1
+                                state["last_spoken_text"] = followup_text
+                                await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
+                                await speak_to_phone(websocket, stream_sid, followup_text)
+                                state["audio_buffer"].clear()
+                                state["is_processing_api"] = False
+                                state["user_started_speaking"] = False
+                                state["last_activity_time"] = asyncio.get_event_loop().time()
+                                call_complete = False
+                            else:
+                                # Topic resolved -- either the answer was good enough,
+                                # judge_answer failed open, or the follow-up cap was hit.
+                                state["pending_bg_tasks"].append(
+                                    asyncio.create_task(extract_and_save(stream_sid, current_field, combined_transcript))
+                                )
+                                call_complete = await advance_to_next_topic(websocket, stream_sid, state)
+
+                    if call_complete:
                         call_status = "completed"
-                        # Full question flow finished successfully
-                        await speak_to_phone(websocket, stream_sid, CLOSING_TEXT)
-                        await asyncio.sleep(2.0)
-                        # Give the backgrounded transcription/DB writes -- including this
-                        # last turn's -- a chance to land before the line actually closes
-                        await asyncio.gather(*state["pending_bg_tasks"], return_exceptions=True)
                         print(f"[SYSTEM] Session {stream_sid} completed successfully. Hanging up.")
                         await websocket.close()
                         break
