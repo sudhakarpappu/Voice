@@ -129,8 +129,10 @@ def judge_answer(field, transcript, followup_count, language_code):
             f"They have already been asked {followup_count} follow-up question(s) on this topic. "
             f"Decide if the answer is specific and usable, or too vague/incomplete and worth one natural follow-up. "
             f"Respond strictly with a single valid JSON object using keys 'needs_followup' (boolean) and "
-            f"'followup_text' (a short, warm, casual spoken-{language_label} follow-up question written in "
-            f"{language_label} script, or null when needs_followup is false). "
+            f"'followup_text' (or null when needs_followup is false). "
+            f"When you do write followup_text: it must be a short, warm, casual spoken question, under 12 words, "
+            f"grammatically simple, entirely in {language_label}. Write it ONLY in native {language_label} script "
+            f"-- never mix in English words, other Indian languages, Arabic script, or any other script. "
             f'Example: {{"needs_followup": true, "followup_text": "..."}}. '
             f"Do not include markdown code fences or conversational text."
         )
