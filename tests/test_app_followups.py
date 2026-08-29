@@ -82,6 +82,9 @@ def make_client():
     # call_log's "tts" entries in true spoken order.
     app_module._scripted_pcm_cache.clear()
     app_module.warm_scripted_cache = _noop_warm
+    # Tests send media bursts faster than real time, so the stale-audio drain
+    # window would swallow legitimate test input; individual tests re-enable it.
+    app_module.STALE_DRAIN_WINDOW = 0.0
     return TestClient(app_module.app)
 
 
@@ -333,6 +336,52 @@ def test_add_call_turn_failure_does_not_crash_call():
     print("test_add_call_turn_failure_does_not_crash_call PASS")
 
 
+def test_talkover_audio_discarded():
+    # Audio that arrives while the bot is speaking (talk-over, echo) must be
+    # discarded when the bot's turn ends, not processed as the caller's answer
+    # to the question that was just asked -- processing it shifts every
+    # subsequent answer one turn late (proven by the instrumented live call
+    # e64d6bd1: hours answer judged as students, students answer judged as story).
+    import time
+    import app as app_module
+
+    call_log.clear()
+    stt = make_fake_speech_to_text({7: "WRONG-EARLY", 1: "Shiva"})
+    with patch("ai_engine.text_to_speech", fake_text_to_speech), \
+         patch("ai_engine.speech_to_text", stt), \
+         patch("ai_engine.judge_answer", return_value={"needs_followup": False, "followup_text": None}), \
+         patch("ai_engine.normalize_and_extract_data", return_value={"tamil": "சிவா", "english": "Shiva"}), \
+         patch("database.create_call", fake_create_call), \
+         patch("database.add_call_turn", fake_add_call_turn), \
+         patch("database.save_teacher_data", fake_save_teacher_data), \
+         patch("database.finish_call", fake_finish_call), \
+         patch("database.init_db", lambda: asyncio.sleep(0)), \
+         patch("audio_utils.analyze_vad", fake_analyze_vad):
+
+        client = make_client()
+        app_module.STALE_DRAIN_WINDOW = 0.05
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_text(json.dumps({"event": "start", "stream_sid": "sid-7"}))
+                # Talk over the opening question: this burst is queued while the
+                # bot is still streaming its greeting.
+                send_media_burst(ws, marker=7)
+                drain_chunks(ws, 1)  # opening "name" question
+                time.sleep(0.4)  # let the app's stale-audio drain window close
+                # Now answer for real, after the bot finished speaking.
+                send_media_burst(ws, marker=1)
+                drain_chunks(ws, 2)  # filler + "hours" question
+                time.sleep(0.2)  # let the backgrounded name transcription land
+        finally:
+            app_module.STALE_DRAIN_WINDOW = 0.0
+
+    assert not any("WRONG-EARLY" in str(c) for c in call_log), \
+        [c for c in call_log if "WRONG-EARLY" in str(c)]
+    name_rows = [c for c in call_log if c[0] == "db_add_call_turn" and c[2] == "name"]
+    assert name_rows and name_rows[0][4] == "Shiva", name_rows
+    print("test_talkover_audio_discarded PASS")
+
+
 class FakeWebSocket:
     def __init__(self):
         self.closed = False
@@ -378,5 +427,6 @@ if __name__ == "__main__":
     test_name_field_unaffected()
     test_judge_answer_failure_fails_open()
     test_add_call_turn_failure_does_not_crash_call()
+    test_talkover_audio_discarded()
     test_timeout_monitor_tiers()
     print("ALL TESTS PASSED")

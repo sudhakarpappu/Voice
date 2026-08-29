@@ -69,6 +69,12 @@ IDLE_TIMEOUT_ENGAGED = 30.0
 # 8 kHz, 16-bit mono -- one second of caller audio is 16000 bytes.
 PCM_BYTES_PER_SECOND = 16000
 
+# How long finish_bot_turn keeps draining queued frames before deciding the
+# stale backlog is exhausted. Frames buffered by the transport arrive back to
+# back, so one real-time frame gap (20ms) plus margin is enough. 0 disables
+# draining (used by the mocked tests, which send bursts faster than real time).
+STALE_DRAIN_WINDOW = 0.05
+
 # Track metrics cleanly per workspace connection thread
 session_states = {}
 
@@ -179,7 +185,33 @@ async def speak_to_phone(websocket, stream_sid, text_prompt, scripted=False):
     log_call(stream_sid, f"[BOT TTS] Outbound Speech (synth {synth_elapsed:.2f}s, audio {audio_seconds:.1f}s): {text_prompt}")
     await stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes)
 
-async def advance_to_next_topic(websocket, stream_sid, state):
+async def finish_bot_turn(websocket, stream_sid, state):
+    """Ends a bot speaking/thinking turn: discards caller audio that queued up
+    while the bot held the floor (talk-over, echo of the bot's own speech), then
+    opens a fresh listening window. Without the discard, that stale audio gets
+    processed as the answer to the question the bot only just asked, shifting
+    every subsequent answer one turn late (confirmed on live call e64d6bd1)."""
+    discarded_bytes = 0
+    while STALE_DRAIN_WINDOW > 0:
+        try:
+            message = await asyncio.wait_for(websocket.receive_text(), timeout=STALE_DRAIN_WINDOW)
+        except asyncio.TimeoutError:
+            break
+        packet = json.loads(message)
+        if packet.get("event") == "stop":
+            state["call_status"] = "ended_by_caller"
+            log_call(stream_sid, "[SYSTEM] Call hung up by user (during stale-audio drain).")
+            raise fastapi.WebSocketDisconnect(code=1000)
+        if packet.get("event") == "media":
+            discarded_bytes += len(base64.b64decode(packet["media"]["payload"]))
+    if discarded_bytes:
+        log_call(stream_sid, f"[SYSTEM] Discarded {discarded_bytes / PCM_BYTES_PER_SECOND:.2f}s of caller audio captured during the bot's turn.")
+    state["audio_buffer"].clear()
+    state["is_processing_api"] = False
+    state["user_started_speaking"] = False
+    state["last_activity_time"] = asyncio.get_event_loop().time()
+
+async def advance_to_next_topic(websocket, stream_sid, state, play_filler=True):
     """Moves past the current topic: resets per-topic follow-up state, then speaks
     the next question or, if this was the last topic, the closing message and waits
     for pending background tasks. Returns True when the call is complete, False when
@@ -190,16 +222,14 @@ async def advance_to_next_topic(websocket, stream_sid, state):
     state["topic_transcripts"] = []
     log_call(stream_sid, "[SYSTEM] Topic resolved -- advancing.")
 
-    await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
+    if play_filler:
+        await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
 
     if state["current_q_index"] < len(QUESTIONS):
         next_text = QUESTIONS[state["current_q_index"]]["text"]
         state["last_spoken_text"] = next_text
         await speak_to_phone(websocket, stream_sid, next_text, scripted=True)
-        state["audio_buffer"].clear()
-        state["is_processing_api"] = False
-        state["user_started_speaking"] = False
-        state["last_activity_time"] = asyncio.get_event_loop().time()
+        await finish_bot_turn(websocket, stream_sid, state)
         return False
 
     await speak_to_phone(websocket, stream_sid, CLOSING_TEXT, scripted=True)
@@ -274,7 +304,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
 
                 # Fire the opening questionnaire item
                 await speak_to_phone(websocket, stream_sid, QUESTIONS[0]["text"], scripted=True)
-                session_states[stream_sid]["last_activity_time"] = asyncio.get_event_loop().time()
+                await finish_bot_turn(websocket, stream_sid, session_states[stream_sid])
 
             elif event_type == "media" and stream_sid in session_states:
                 state = session_states[stream_sid]
@@ -320,7 +350,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     else:
                         # Follow-up-eligible field: STT is awaited (not backgrounded),
                         # since this turn genuinely needs the transcript to decide
-                        # what to say next -- an accepted, short pause.
+                        # what to say next.
                         t0 = asyncio.get_event_loop().time()
                         transcribed_text = await asyncio.to_thread(ai_engine.speech_to_text, audio_snapshot, SARVAM_LANG_CODE)
                         stt_elapsed = asyncio.get_event_loop().time() - t0
@@ -336,6 +366,10 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                             call_complete = False
                         else:
                             log_call(stream_sid, f"[RAW TRANSCRIPTION] (stt {stt_elapsed:.2f}s): {transcribed_text}")
+                            # Acknowledge NOW, before the judge round trip -- that
+                            # wait is the longest silence in the call, and a filler
+                            # played after it covers none of the dead air.
+                            await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
                             state["topic_transcripts"].append(transcribed_text)
                             try:
                                 await database.add_call_turn(
@@ -364,20 +398,17 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                                 followup_text = judgment["followup_text"]
                                 state["followup_count"] += 1
                                 state["last_spoken_text"] = followup_text
-                                await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
                                 await speak_to_phone(websocket, stream_sid, followup_text)
-                                state["audio_buffer"].clear()
-                                state["is_processing_api"] = False
-                                state["user_started_speaking"] = False
-                                state["last_activity_time"] = asyncio.get_event_loop().time()
+                                await finish_bot_turn(websocket, stream_sid, state)
                                 call_complete = False
                             else:
                                 # Topic resolved -- either the answer was good enough,
                                 # judge_answer failed open, or the follow-up cap was hit.
+                                # The filler already played before STT/judge, so skip it.
                                 state["pending_bg_tasks"].append(
                                     asyncio.create_task(extract_and_save(stream_sid, current_field, combined_transcript))
                                 )
-                                call_complete = await advance_to_next_topic(websocket, stream_sid, state)
+                                call_complete = await advance_to_next_topic(websocket, stream_sid, state, play_filler=False)
 
                     if call_complete:
                         call_status = "completed"
