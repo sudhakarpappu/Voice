@@ -253,6 +253,7 @@ async def advance_to_next_topic(websocket, stream_sid, state, play_filler=True):
 
 async def call_timeout_monitor(websocket, stream_sid):
     """Ensures lines hang up automatically if a caller drops or stays silent for too long"""
+    ticks = 0
     while stream_sid in session_states:
         await asyncio.sleep(1.0)
         state = session_states.get(stream_sid)
@@ -260,6 +261,12 @@ async def call_timeout_monitor(websocket, stream_sid):
             break
 
         current_time = asyncio.get_event_loop().time()
+        # Heartbeat: the invocation dying from outside (observed on live calls)
+        # discards in-flight logs, so a periodic flushed line brackets the exact
+        # moment output stops.
+        ticks += 1
+        if ticks % 5 == 0:
+            log_call(stream_sid, f"[HEARTBEAT] processing={state['is_processing_api']} speaking={state['user_started_speaking']} idle={current_time - state['last_activity_time']:.1f}s")
         # If active speech hasn't begun and the line sits dead past the threshold.
         # A caller who has never spoken gets the aggressive cutoff (abandoned
         # call); an engaged caller gets more room -- see the constants above.
@@ -401,6 +408,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                                 print(f"[SYSTEM ERROR] Failed to log call turn for field '{current_field}': {e}")
 
                             combined_transcript = " ".join(state["topic_transcripts"])
+                            log_call(stream_sid, f"[JUDGE] starting for field={current_field} fu={state['followup_count']}")
                             t0 = asyncio.get_event_loop().time()
                             judgment = await asyncio.to_thread(
                                 ai_engine.judge_answer, current_field, combined_transcript,
