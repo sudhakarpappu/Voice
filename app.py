@@ -15,6 +15,10 @@ import database
 @asynccontextmanager
 async def lifespan(app: fastapi.FastAPI):
     await database.init_db()
+    # Warm scripted TTS in the background at instance boot (not per call): the
+    # opening question is spoken before any per-call warm task could finish, so
+    # this is what makes a cold instance's first opening instant.
+    asyncio.create_task(warm_scripted_cache())
     yield
 
 app = fastapi.FastAPI(lifespan=lifespan)
@@ -69,11 +73,13 @@ IDLE_TIMEOUT_ENGAGED = 30.0
 # 8 kHz, 16-bit mono -- one second of caller audio is 16000 bytes.
 PCM_BYTES_PER_SECOND = 16000
 
-# How long finish_bot_turn keeps draining queued frames before deciding the
-# stale backlog is exhausted. Frames buffered by the transport arrive back to
-# back, so one real-time frame gap (20ms) plus margin is enough. 0 disables
-# draining (used by the mocked tests, which send bursts faster than real time).
-STALE_DRAIN_WINDOW = 0.05
+# How long finish_bot_turn waits for the next queued frame before deciding the
+# stale backlog is exhausted. MUST be shorter than Exotel's real-time frame
+# cadence (20ms): backlogged frames pop with near-zero gap, live frames arrive
+# 20ms apart -- a 50ms window was observed (call 5c11a2b6) eating 18s of LIVE
+# caller audio because every live frame arrived inside it. 0 disables draining
+# (used by the mocked tests, which send bursts faster than real time).
+STALE_DRAIN_WINDOW = 0.01
 
 # Track metrics cleanly per workspace connection thread
 session_states = {}
@@ -190,9 +196,17 @@ async def finish_bot_turn(websocket, stream_sid, state):
     while the bot held the floor (talk-over, echo of the bot's own speech), then
     opens a fresh listening window. Without the discard, that stale audio gets
     processed as the answer to the question the bot only just asked, shifting
-    every subsequent answer one turn late (confirmed on live call e64d6bd1)."""
+    every subsequent answer one turn late (confirmed on live call e64d6bd1).
+
+    Two independent stop conditions guard against over-draining live audio:
+    the timeout window (shorter than the 20ms live frame cadence), and a hard
+    byte budget -- only as much audio as the bot's turn could have buffered
+    (floor time + 1s margin) may be discarded, so even pathological frame
+    batching cannot eat the caller's fresh answer."""
     discarded_bytes = 0
-    while STALE_DRAIN_WINDOW > 0:
+    floor_seconds = asyncio.get_event_loop().time() - state["floor_held_since"]
+    budget_bytes = (floor_seconds + 1.0) * PCM_BYTES_PER_SECOND
+    while STALE_DRAIN_WINDOW > 0 and discarded_bytes < budget_bytes:
         try:
             message = await asyncio.wait_for(websocket.receive_text(), timeout=STALE_DRAIN_WINDOW)
         except asyncio.TimeoutError:
@@ -205,7 +219,7 @@ async def finish_bot_turn(websocket, stream_sid, state):
         if packet.get("event") == "media":
             discarded_bytes += len(base64.b64decode(packet["media"]["payload"]))
     if discarded_bytes:
-        log_call(stream_sid, f"[SYSTEM] Discarded {discarded_bytes / PCM_BYTES_PER_SECOND:.2f}s of caller audio captured during the bot's turn.")
+        log_call(stream_sid, f"[SYSTEM] Discarded {discarded_bytes / PCM_BYTES_PER_SECOND:.2f}s of caller audio captured during the bot's turn (floor held {floor_seconds:.2f}s).")
     state["audio_buffer"].clear()
     state["is_processing_api"] = False
     state["user_started_speaking"] = False
@@ -292,6 +306,10 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "last_spoken_text": QUESTIONS[0]["text"],
                     "seq": 0,
                     "call_start_time": asyncio.get_event_loop().time(),
+                    # When the bot last took the floor (call start, or the phrase
+                    # break that began a processing turn) -- bounds how much
+                    # queued audio finish_bot_turn may discard.
+                    "floor_held_since": asyncio.get_event_loop().time(),
                 }
 
                 t0 = asyncio.get_event_loop().time()
@@ -323,6 +341,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
 
                 if finished and not state["is_processing_api"]:
                     state["is_processing_api"] = True
+                    state["floor_held_since"] = asyncio.get_event_loop().time()
                     # buffered vs listened is the stale-audio tell: if the buffer
                     # holds much more audio than the time spent listening since the
                     # bot finished speaking, the excess arrived (queued) while the

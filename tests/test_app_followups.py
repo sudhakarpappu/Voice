@@ -359,7 +359,7 @@ def test_talkover_audio_discarded():
          patch("audio_utils.analyze_vad", fake_analyze_vad):
 
         client = make_client()
-        app_module.STALE_DRAIN_WINDOW = 0.05
+        app_module.STALE_DRAIN_WINDOW = 0.01
         try:
             with client.websocket_connect("/ws") as ws:
                 ws.send_text(json.dumps({"event": "start", "stream_sid": "sid-7"}))
