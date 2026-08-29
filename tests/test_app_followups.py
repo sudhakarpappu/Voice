@@ -19,6 +19,7 @@ import base64
 import json
 import sys
 import os
+import time
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -82,9 +83,6 @@ def make_client():
     # call_log's "tts" entries in true spoken order.
     app_module._scripted_pcm_cache.clear()
     app_module.warm_scripted_cache = _noop_warm
-    # Tests send media bursts faster than real time, so the stale-audio drain
-    # window would swallow legitimate test input; individual tests re-enable it.
-    app_module.STALE_DRAIN_WINDOW = 0.0
     return TestClient(app_module.app)
 
 
@@ -100,6 +98,11 @@ def send_media_burst(ws, marker, n_packets=8, packet_size=400):
 def drain_chunks(ws, n_speaks):
     for _ in range(n_speaks * FAKE_TTS_CHUNKS):
         ws.receive_json()
+    # Turn processing now runs as a concurrent task: after the last audio chunk
+    # is received here, the task still needs a beat to re-open the listening
+    # window, and anything sent before that is (correctly) discarded as
+    # talk-over. Give it that beat so the next burst counts as an answer.
+    time.sleep(0.15)
 
 
 def test_single_followup_then_resolves():
@@ -217,6 +220,9 @@ def test_empty_transcript_relistens():
 
             # First attempt: empty transcript -- should re-listen, no bot speech at all.
             send_media_burst(ws, marker=2)
+            # The empty-transcript turn runs as a task; anything sent before it
+            # re-opens the listening window would be discarded as talk-over.
+            time.sleep(0.3)
 
             # Second attempt: real answer -- now it should resolve and advance.
             send_media_burst(ws, marker=3)
@@ -342,9 +348,6 @@ def test_talkover_audio_discarded():
     # to the question that was just asked -- processing it shifts every
     # subsequent answer one turn late (proven by the instrumented live call
     # e64d6bd1: hours answer judged as students, students answer judged as story).
-    import time
-    import app as app_module
-
     call_log.clear()
     stt = make_fake_speech_to_text({7: "WRONG-EARLY", 1: "Shiva"})
     with patch("ai_engine.text_to_speech", fake_text_to_speech), \
@@ -359,21 +362,18 @@ def test_talkover_audio_discarded():
          patch("audio_utils.analyze_vad", fake_analyze_vad):
 
         client = make_client()
-        app_module.STALE_DRAIN_WINDOW = 0.01
-        try:
-            with client.websocket_connect("/ws") as ws:
-                ws.send_text(json.dumps({"event": "start", "stream_sid": "sid-7"}))
-                # Talk over the opening question: this burst is queued while the
-                # bot is still streaming its greeting.
-                send_media_burst(ws, marker=7)
-                drain_chunks(ws, 1)  # opening "name" question
-                time.sleep(0.4)  # let the app's stale-audio drain window close
-                # Now answer for real, after the bot finished speaking.
-                send_media_burst(ws, marker=1)
-                drain_chunks(ws, 2)  # filler + "hours" question
-                time.sleep(0.2)  # let the backgrounded name transcription land
-        finally:
-            app_module.STALE_DRAIN_WINDOW = 0.0
+        with client.websocket_connect("/ws") as ws:
+            ws.send_text(json.dumps({"event": "start", "stream_sid": "sid-7"}))
+            # Talk over the opening question: this burst arrives while the
+            # bot is still streaming its greeting, so the reader loop must
+            # discard it in real time.
+            send_media_burst(ws, marker=7)
+            drain_chunks(ws, 1)  # opening "name" question
+            time.sleep(0.3)  # ensure the listening window has re-opened
+            # Now answer for real, after the bot finished speaking.
+            send_media_burst(ws, marker=1)
+            drain_chunks(ws, 2)  # filler + "hours" question
+            time.sleep(0.2)  # let the backgrounded name transcription land
 
     assert not any("WRONG-EARLY" in str(c) for c in call_log), \
         [c for c in call_log if "WRONG-EARLY" in str(c)]

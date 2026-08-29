@@ -30,6 +30,7 @@ LANGUAGES = {
     "kn": {
         "sarvam_code": "kn-IN",
         "filler_text": "ಸರಿ...",
+        "patience_text": "ಒಂದು ನಿಮಿಷ ಇರಿ...",
         "closing_text": "ನಿಮ್ಮ ಎಲ್ಲಾ ಉತ್ತರಗಳು ಸೇವ್ ಆಗಿವೆ. ತುಂಬಾ ಧನ್ಯವಾದಗಳು, ನಮಸ್ಕಾರ!",
         "questions": [
             {"field": "name", "text": "ನಮಸ್ಕಾರ! ನಿಮ್ಮ ಹೆಸರು ಏನು?"},
@@ -41,6 +42,7 @@ LANGUAGES = {
     "ta": {
         "sarvam_code": "ta-IN",
         "filler_text": "சரி...",
+        "patience_text": "ஒரு நிமிஷம் இருங்க...",
         "closing_text": "உங்க எல்லா பதில்களும் சேவ் ஆகிடுச்சு. ரொம்ப நன்றி, வணக்கம்!",
         "questions": [
             {"field": "name", "text": "வணக்கம்! உங்க பேரு என்ன?"},
@@ -57,8 +59,15 @@ ACTIVE_LANGUAGE = os.getenv("SURVEY_LANGUAGE", "ta")
 _lang = LANGUAGES[ACTIVE_LANGUAGE]
 QUESTIONS = _lang["questions"]
 FILLER_TEXT = _lang["filler_text"]
+PATIENCE_TEXT = _lang["patience_text"]
 CLOSING_TEXT = _lang["closing_text"]
 SARVAM_LANG_CODE = _lang["sarvam_code"]
+
+# If the follow-up judge hasn't answered after this long, speak a short "hold
+# on" line: honest UX for the caller, and it keeps outbound audio flowing --
+# Exotel fails voicebot sessions that go ~10s with no server response, which
+# matches where live calls kept dying.
+PATIENCE_AFTER_SECONDS = 4.0
 
 FOLLOWUP_ELIGIBLE_FIELDS = {"hours", "students", "story"}
 MAX_FOLLOWUPS = 2
@@ -72,14 +81,6 @@ IDLE_TIMEOUT_ENGAGED = 30.0
 
 # 8 kHz, 16-bit mono -- one second of caller audio is 16000 bytes.
 PCM_BYTES_PER_SECOND = 16000
-
-# How long finish_bot_turn waits for the next queued frame before deciding the
-# stale backlog is exhausted. MUST be shorter than Exotel's real-time frame
-# cadence (20ms): backlogged frames pop with near-zero gap, live frames arrive
-# 20ms apart -- a 50ms window was observed (call 5c11a2b6) eating 18s of LIVE
-# caller audio because every live frame arrived inside it. 0 disables draining
-# (used by the mocked tests, which send bursts faster than real time).
-STALE_DRAIN_WINDOW = 0.01
 
 # Track metrics cleanly per workspace connection thread
 session_states = {}
@@ -102,7 +103,7 @@ async def get_filler_pcm():
 
 async def warm_scripted_cache():
     """Pre-synthesizes every fixed line so turns don't pay a TTS round trip."""
-    for text in [FILLER_TEXT, *(q["text"] for q in QUESTIONS), CLOSING_TEXT]:
+    for text in [FILLER_TEXT, PATIENCE_TEXT, *(q["text"] for q in QUESTIONS), CLOSING_TEXT]:
         await get_scripted_pcm(text)
 
 def log_call(stream_sid, msg):
@@ -191,35 +192,15 @@ async def speak_to_phone(websocket, stream_sid, text_prompt, scripted=False):
     log_call(stream_sid, f"[BOT TTS] Outbound Speech (synth {synth_elapsed:.2f}s, audio {audio_seconds:.1f}s): {text_prompt}")
     await stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes)
 
-async def finish_bot_turn(websocket, stream_sid, state):
-    """Ends a bot speaking/thinking turn: discards caller audio that queued up
-    while the bot held the floor (talk-over, echo of the bot's own speech), then
-    opens a fresh listening window. Without the discard, that stale audio gets
-    processed as the answer to the question the bot only just asked, shifting
-    every subsequent answer one turn late (confirmed on live call e64d6bd1).
-
-    Two independent stop conditions guard against over-draining live audio:
-    the timeout window (shorter than the 20ms live frame cadence), and a hard
-    byte budget -- only as much audio as the bot's turn could have buffered
-    (floor time + 1s margin) may be discarded, so even pathological frame
-    batching cannot eat the caller's fresh answer."""
-    discarded_bytes = 0
-    floor_seconds = asyncio.get_event_loop().time() - state["floor_held_since"]
-    budget_bytes = (floor_seconds + 1.0) * PCM_BYTES_PER_SECOND
-    while STALE_DRAIN_WINDOW > 0 and discarded_bytes < budget_bytes:
-        try:
-            message = await asyncio.wait_for(websocket.receive_text(), timeout=STALE_DRAIN_WINDOW)
-        except asyncio.TimeoutError:
-            break
-        packet = json.loads(message)
-        if packet.get("event") == "stop":
-            state["call_status"] = "ended_by_caller"
-            log_call(stream_sid, "[SYSTEM] Call hung up by user (during stale-audio drain).")
-            raise fastapi.WebSocketDisconnect(code=1000)
-        if packet.get("event") == "media":
-            discarded_bytes += len(base64.b64decode(packet["media"]["payload"]))
-    if discarded_bytes:
-        log_call(stream_sid, f"[SYSTEM] Discarded {discarded_bytes / PCM_BYTES_PER_SECOND:.2f}s of caller audio captured during the bot's turn (floor held {floor_seconds:.2f}s).")
+def open_listening_window(stream_sid, state):
+    """Ends a bot speaking/thinking turn and starts listening fresh. The main
+    receive loop discards frames in real time while the bot holds the floor
+    (is_processing_api True), so by the time this runs, all talk-over/echo from
+    the bot's turn is already gone -- this just reports it and resets state."""
+    if state["discarded_bytes"]:
+        floor_seconds = asyncio.get_event_loop().time() - state["floor_held_since"]
+        log_call(stream_sid, f"[SYSTEM] Discarded {state['discarded_bytes'] / PCM_BYTES_PER_SECOND:.2f}s of caller audio captured during the bot's turn (floor held {floor_seconds:.2f}s).")
+        state["discarded_bytes"] = 0
     state["audio_buffer"].clear()
     state["is_processing_api"] = False
     state["user_started_speaking"] = False
@@ -243,7 +224,7 @@ async def advance_to_next_topic(websocket, stream_sid, state, play_filler=True):
         next_text = QUESTIONS[state["current_q_index"]]["text"]
         state["last_spoken_text"] = next_text
         await speak_to_phone(websocket, stream_sid, next_text, scripted=True)
-        await finish_bot_turn(websocket, stream_sid, state)
+        open_listening_window(stream_sid, state)
         return False
 
     await speak_to_phone(websocket, stream_sid, CLOSING_TEXT, scripted=True)
@@ -281,6 +262,115 @@ async def call_timeout_monitor(websocket, stream_sid):
                 pass
             break
 
+async def speak_opening(websocket, stream_sid, state):
+    """Speaks the greeting as a task so the main loop can start reading (and
+    discarding) frames immediately."""
+    try:
+        await speak_to_phone(websocket, stream_sid, QUESTIONS[0]["text"], scripted=True)
+        open_listening_window(stream_sid, state)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log_call(stream_sid, f"[SYSTEM ERROR] Opening speech failed: {e!r} -- opening listening window anyway.")
+        open_listening_window(stream_sid, state)
+
+async def process_turn(websocket, stream_sid, state, audio_snapshot):
+    """One conversational turn, run as a task so the main receive loop keeps
+    reading (and discarding) frames while the bot thinks and speaks. The socket
+    must never go unread: Exotel fails voicebot sessions whose server stops
+    responding for ~10s, and every observed mid-call death happened while the
+    old inline design left the transport unread during a judge wait."""
+    try:
+        current_q_index = state["current_q_index"]
+        current_field = QUESTIONS[current_q_index]["field"]
+        current_question_text = QUESTIONS[current_q_index]["text"]
+
+        if current_field not in FOLLOWUP_ELIGIBLE_FIELDS:
+            # Transcription, turn logging, and extraction all run in the
+            # background -- the next question doesn't depend on any of it,
+            # so it no longer has to wait on a Sarvam round trip to be spoken.
+            bg_task = asyncio.create_task(
+                transcribe_and_save(stream_sid, current_q_index, current_field, current_question_text, audio_snapshot)
+            )
+            state["pending_bg_tasks"].append(bg_task)
+            call_complete = await advance_to_next_topic(websocket, stream_sid, state)
+        else:
+            # Follow-up-eligible field: STT is awaited (not backgrounded),
+            # since this turn genuinely needs the transcript to decide
+            # what to say next.
+            t0 = asyncio.get_event_loop().time()
+            transcribed_text = await asyncio.to_thread(ai_engine.speech_to_text, audio_snapshot, SARVAM_LANG_CODE)
+            stt_elapsed = asyncio.get_event_loop().time() - t0
+
+            if len(transcribed_text.strip()) <= 1:
+                # Noise, not even a vague answer -- re-listen without
+                # counting it as a follow-up or losing topic progress.
+                log_call(stream_sid, f"[SYSTEM] Unusable transcript for '{current_field}' (stt {stt_elapsed:.2f}s, got {transcribed_text!r}) -- re-listening silently.")
+                open_listening_window(stream_sid, state)
+                call_complete = False
+            else:
+                log_call(stream_sid, f"[RAW TRANSCRIPTION] (stt {stt_elapsed:.2f}s): {transcribed_text}")
+                # Acknowledge NOW, before the judge round trip -- that
+                # wait is the longest silence in the call, and a filler
+                # played after it covers none of the dead air.
+                await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
+                state["topic_transcripts"].append(transcribed_text)
+                try:
+                    await database.add_call_turn(
+                        stream_sid, current_q_index, current_field, state["last_spoken_text"], transcribed_text
+                    )
+                except Exception as e:
+                    # A transient DB failure here should cost this one turn's
+                    # raw-transcript logging, not the whole call -- mirrors how
+                    # ai_engine's own calls fail safe rather than propagating.
+                    print(f"[SYSTEM ERROR] Failed to log call turn for field '{current_field}': {e}")
+
+                combined_transcript = " ".join(state["topic_transcripts"])
+                log_call(stream_sid, f"[JUDGE] starting for field={current_field} fu={state['followup_count']}")
+                t0 = asyncio.get_event_loop().time()
+                judge_task = asyncio.create_task(asyncio.to_thread(
+                    ai_engine.judge_answer, current_field, combined_transcript,
+                    state["followup_count"], SARVAM_LANG_CODE,
+                ))
+                try:
+                    judgment = await asyncio.wait_for(asyncio.shield(judge_task), timeout=PATIENCE_AFTER_SECONDS)
+                except asyncio.TimeoutError:
+                    log_call(stream_sid, f"[SYSTEM] Judge slow (>{PATIENCE_AFTER_SECONDS:.0f}s) -- playing patience line to keep the line alive.")
+                    await stream_pcm_to_phone(websocket, stream_sid, await get_scripted_pcm(PATIENCE_TEXT))
+                    judgment = await judge_task
+                log_call(stream_sid, f"[JUDGE] field={current_field} took {asyncio.get_event_loop().time() - t0:.2f}s, transcript={combined_transcript!r}, verdict={judgment!r}")
+
+                if (
+                    judgment
+                    and judgment.get("needs_followup")
+                    and judgment.get("followup_text")
+                    and state["followup_count"] < MAX_FOLLOWUPS
+                ):
+                    followup_text = judgment["followup_text"]
+                    state["followup_count"] += 1
+                    state["last_spoken_text"] = followup_text
+                    await speak_to_phone(websocket, stream_sid, followup_text)
+                    open_listening_window(stream_sid, state)
+                    call_complete = False
+                else:
+                    # Topic resolved -- either the answer was good enough,
+                    # judge_answer failed open, or the follow-up cap was hit.
+                    # The filler already played before STT/judge, so skip it.
+                    state["pending_bg_tasks"].append(
+                        asyncio.create_task(extract_and_save(stream_sid, current_field, combined_transcript))
+                    )
+                    call_complete = await advance_to_next_topic(websocket, stream_sid, state, play_filler=False)
+
+        if call_complete:
+            state["call_status"] = "completed"
+            log_call(stream_sid, "[SYSTEM] Session completed successfully. Hanging up.")
+            await websocket.close()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log_call(stream_sid, f"[SYSTEM ERROR] Turn processing failed: {e!r} -- re-opening listening window.")
+        open_listening_window(stream_sid, state)
+
 @app.websocket("/ws")
 async def exotel_voice_handler(websocket: fastapi.WebSocket):
     await websocket.accept()
@@ -298,13 +388,15 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                 stream_sid = packet.get("stream_sid") or packet.get("start", {}).get("streamSid")
                 print(f"[SYSTEM] Channel Active. Verified ID: {stream_sid}")
 
-                # Initialize state metrics for this specific tracking window
+                # Initialize state metrics for this specific tracking window.
+                # is_processing_api starts True: the bot holds the floor until
+                # the opening question has been spoken.
                 session_states[stream_sid] = {
                     "current_q_index": 0,
                     "audio_buffer": bytearray(),
                     "user_started_speaking": False,
                     "has_ever_spoken": False,
-                    "is_processing_api": False,
+                    "is_processing_api": True,
                     "last_activity_time": asyncio.get_event_loop().time(),
                     "monitor_task": asyncio.create_task(call_timeout_monitor(websocket, stream_sid)),
                     "pending_bg_tasks": [],
@@ -313,28 +405,39 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "last_spoken_text": QUESTIONS[0]["text"],
                     "seq": 0,
                     "call_start_time": asyncio.get_event_loop().time(),
-                    # When the bot last took the floor (call start, or the phrase
-                    # break that began a processing turn) -- bounds how much
-                    # queued audio finish_bot_turn may discard.
+                    # When the bot last took the floor -- start of call, or the
+                    # phrase break that began a processing turn.
                     "floor_held_since": asyncio.get_event_loop().time(),
+                    # Bytes of caller audio dropped while the bot held the floor.
+                    "discarded_bytes": 0,
+                    "turn_task": None,
                 }
+                state = session_states[stream_sid]
 
                 t0 = asyncio.get_event_loop().time()
                 await database.create_call(stream_sid)
                 log_call(stream_sid, f"[SYSTEM] create_call took {asyncio.get_event_loop().time() - t0:.2f}s")
 
-                # Warm every scripted line's TTS cache in the background so later
-                # turns don't pay a Sarvam round trip -- doesn't block the opening.
+                # Warm every scripted line's TTS cache in the background (no-op
+                # when the lifespan warm already ran) -- doesn't block the opening.
                 asyncio.create_task(warm_scripted_cache())
 
-                # Fire the opening questionnaire item
-                await speak_to_phone(websocket, stream_sid, QUESTIONS[0]["text"], scripted=True)
-                await finish_bot_turn(websocket, stream_sid, session_states[stream_sid])
+                # Speak the opening as a task so this loop starts reading frames
+                # immediately -- the socket must never go unread.
+                state["turn_task"] = asyncio.create_task(speak_opening(websocket, stream_sid, state))
 
             elif event_type == "media" and stream_sid in session_states:
                 state = session_states[stream_sid]
-                payload = packet["media"]["payload"]
-                state["audio_buffer"].extend(base64.b64decode(payload))
+                frame = base64.b64decode(packet["media"]["payload"])
+
+                if state["is_processing_api"]:
+                    # Bot holds the floor (thinking or speaking): discard the
+                    # frame in real time. It's talk-over or echo, and reading it
+                    # promptly keeps Exotel's leg alive.
+                    state["discarded_bytes"] += len(frame)
+                    continue
+
+                state["audio_buffer"].extend(frame)
 
                 # Run VAD checking steps logic parameters
                 was_speaking = state["user_started_speaking"]
@@ -346,102 +449,22 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     listen_seconds = asyncio.get_event_loop().time() - state["last_activity_time"]
                     log_call(stream_sid, f"[VAD] Caller speech detected (buffer {len(state['audio_buffer']) / PCM_BYTES_PER_SECOND:.2f}s, {listen_seconds:.2f}s after listening began)")
 
-                if finished and not state["is_processing_api"]:
+                if finished:
                     state["is_processing_api"] = True
                     state["floor_held_since"] = asyncio.get_event_loop().time()
-                    # buffered vs listened is the stale-audio tell: if the buffer
-                    # holds much more audio than the time spent listening since the
-                    # bot finished speaking, the excess arrived (queued) while the
-                    # bot itself was talking.
+                    # buffered vs listened is the stale-audio canary: with frames
+                    # now discarded in real time while the bot holds the floor,
+                    # these two should always roughly match.
                     buffered_seconds = len(state["audio_buffer"]) / PCM_BYTES_PER_SECOND
                     listened_seconds = asyncio.get_event_loop().time() - state["last_activity_time"]
                     log_call(stream_sid, f"[SYSTEM] Phrase break boundary reached. Processing Question index: {state['current_q_index']} (buffered {buffered_seconds:.2f}s of audio, listening for {listened_seconds:.2f}s{', STALE AUDIO SUSPECTED' if buffered_seconds > listened_seconds + 1.0 else ''})")
 
                     audio_snapshot = bytes(state["audio_buffer"])
                     state["audio_buffer"].clear()
-
-                    current_q_index = state["current_q_index"]
-                    current_field = QUESTIONS[current_q_index]["field"]
-                    current_question_text = QUESTIONS[current_q_index]["text"]
-
-                    if current_field not in FOLLOWUP_ELIGIBLE_FIELDS:
-                        # Transcription, turn logging, and extraction all run in the
-                        # background -- the next question doesn't depend on any of it,
-                        # so it no longer has to wait on a Sarvam round trip to be spoken.
-                        bg_task = asyncio.create_task(
-                            transcribe_and_save(stream_sid, current_q_index, current_field, current_question_text, audio_snapshot)
-                        )
-                        state["pending_bg_tasks"].append(bg_task)
-                        call_complete = await advance_to_next_topic(websocket, stream_sid, state)
-                    else:
-                        # Follow-up-eligible field: STT is awaited (not backgrounded),
-                        # since this turn genuinely needs the transcript to decide
-                        # what to say next.
-                        t0 = asyncio.get_event_loop().time()
-                        transcribed_text = await asyncio.to_thread(ai_engine.speech_to_text, audio_snapshot, SARVAM_LANG_CODE)
-                        stt_elapsed = asyncio.get_event_loop().time() - t0
-
-                        if len(transcribed_text.strip()) <= 1:
-                            log_call(stream_sid, f"[SYSTEM] Unusable transcript for '{current_field}' (stt {stt_elapsed:.2f}s, got {transcribed_text!r}) -- re-listening silently.")
-                            # Noise, not even a vague answer -- re-listen without
-                            # counting it as a follow-up or losing topic progress.
-                            state["audio_buffer"].clear()
-                            state["is_processing_api"] = False
-                            state["user_started_speaking"] = False
-                            state["last_activity_time"] = asyncio.get_event_loop().time()
-                            call_complete = False
-                        else:
-                            log_call(stream_sid, f"[RAW TRANSCRIPTION] (stt {stt_elapsed:.2f}s): {transcribed_text}")
-                            # Acknowledge NOW, before the judge round trip -- that
-                            # wait is the longest silence in the call, and a filler
-                            # played after it covers none of the dead air.
-                            await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
-                            state["topic_transcripts"].append(transcribed_text)
-                            try:
-                                await database.add_call_turn(
-                                    stream_sid, current_q_index, current_field, state["last_spoken_text"], transcribed_text
-                                )
-                            except Exception as e:
-                                # A transient DB failure here should cost this one turn's
-                                # raw-transcript logging, not the whole call -- mirrors how
-                                # ai_engine's own calls fail safe rather than propagating.
-                                print(f"[SYSTEM ERROR] Failed to log call turn for field '{current_field}': {e}")
-
-                            combined_transcript = " ".join(state["topic_transcripts"])
-                            log_call(stream_sid, f"[JUDGE] starting for field={current_field} fu={state['followup_count']}")
-                            t0 = asyncio.get_event_loop().time()
-                            judgment = await asyncio.to_thread(
-                                ai_engine.judge_answer, current_field, combined_transcript,
-                                state["followup_count"], SARVAM_LANG_CODE,
-                            )
-                            log_call(stream_sid, f"[JUDGE] field={current_field} took {asyncio.get_event_loop().time() - t0:.2f}s, transcript={combined_transcript!r}, verdict={judgment!r}")
-
-                            if (
-                                judgment
-                                and judgment.get("needs_followup")
-                                and judgment.get("followup_text")
-                                and state["followup_count"] < MAX_FOLLOWUPS
-                            ):
-                                followup_text = judgment["followup_text"]
-                                state["followup_count"] += 1
-                                state["last_spoken_text"] = followup_text
-                                await speak_to_phone(websocket, stream_sid, followup_text)
-                                await finish_bot_turn(websocket, stream_sid, state)
-                                call_complete = False
-                            else:
-                                # Topic resolved -- either the answer was good enough,
-                                # judge_answer failed open, or the follow-up cap was hit.
-                                # The filler already played before STT/judge, so skip it.
-                                state["pending_bg_tasks"].append(
-                                    asyncio.create_task(extract_and_save(stream_sid, current_field, combined_transcript))
-                                )
-                                call_complete = await advance_to_next_topic(websocket, stream_sid, state, play_filler=False)
-
-                    if call_complete:
-                        call_status = "completed"
-                        log_call(stream_sid, "[SYSTEM] Session completed successfully. Hanging up.")
-                        await websocket.close()
-                        break
+                    # Process the turn concurrently; this loop keeps reading.
+                    state["turn_task"] = asyncio.create_task(
+                        process_turn(websocket, stream_sid, state, audio_snapshot)
+                    )
 
             elif event_type == "stop":
                 log_call(stream_sid, "[SYSTEM] Call hung up by user.")
@@ -459,6 +482,9 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
             call_status = state.get("call_status", call_status)
             if not state["monitor_task"].done():
                 state["monitor_task"].cancel()
+            turn_task = state.get("turn_task")
+            if turn_task and not turn_task.done():
+                turn_task.cancel()
             del session_states[stream_sid]
         if stream_sid:
             await database.finish_call(stream_sid, call_status)
