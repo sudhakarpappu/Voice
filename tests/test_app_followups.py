@@ -69,9 +69,19 @@ def fake_analyze_vad(buf, started):
     return True, False
 
 
+async def _noop_warm():
+    pass
+
+
 def make_client():
     from fastapi.testclient import TestClient
     import app as app_module
+    # The scripted-TTS cache would otherwise swallow text_to_speech calls that
+    # these tests use to observe what was spoken: clear it per test, and disable
+    # the background warmer so cache misses happen exactly at speak time, keeping
+    # call_log's "tts" entries in true spoken order.
+    app_module._scripted_pcm_cache.clear()
+    app_module.warm_scripted_cache = _noop_warm
     return TestClient(app_module.app)
 
 
@@ -323,6 +333,44 @@ def test_add_call_turn_failure_does_not_crash_call():
     print("test_add_call_turn_failure_does_not_crash_call PASS")
 
 
+class FakeWebSocket:
+    def __init__(self):
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
+
+
+def test_timeout_monitor_tiers():
+    # An engaged caller (has_ever_spoken=True) idle for 20s must NOT be cut
+    # (mid-call threshold is 30s), but a caller who never spoke idle for 20s
+    # must be cut (abandoned-call threshold stays 14s).
+    import app as app_module
+
+    async def run_monitor_once(has_ever_spoken):
+        ws = FakeWebSocket()
+        sid = f"sid-timeout-{has_ever_spoken}"
+        now = asyncio.get_event_loop().time()
+        app_module.session_states[sid] = {
+            "user_started_speaking": False,
+            "has_ever_spoken": has_ever_spoken,
+            "last_activity_time": now - 20.0,  # 20s idle: between the two thresholds
+            "current_q_index": 1,
+            "followup_count": 0,
+            "seq": 0,
+            "call_start_time": now,
+        }
+        monitor = asyncio.ensure_future(app_module.call_timeout_monitor(ws, sid))
+        await asyncio.sleep(1.3)  # monitor ticks once per second
+        monitor.cancel()
+        del app_module.session_states[sid]
+        return ws.closed
+
+    assert asyncio.run(run_monitor_once(has_ever_spoken=True)) is False, "engaged caller cut too early"
+    assert asyncio.run(run_monitor_once(has_ever_spoken=False)) is True, "abandoned call not cut at 14s"
+    print("test_timeout_monitor_tiers PASS")
+
+
 if __name__ == "__main__":
     test_single_followup_then_resolves()
     test_cap_enforced_even_if_llm_always_says_yes()
@@ -330,4 +378,5 @@ if __name__ == "__main__":
     test_name_field_unaffected()
     test_judge_answer_failure_fails_open()
     test_add_call_turn_failure_does_not_crash_call()
+    test_timeout_monitor_tiers()
     print("ALL TESTS PASSED")

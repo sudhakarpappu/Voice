@@ -23,6 +23,13 @@ sarvam_client = SarvamAI(api_subscription_key=SARVAM_KEY)
 # This ensures it stays alive in memory across the entire duration of the phone call!
 openrouter_client = OpenRouter(api_key=OPENROUTER_KEY)
 
+# saaras:v3 STT mode. "codemix" keeps English words as English instead of forcing
+# them into the pinned language's script -- callers here routinely mix English
+# into Tamil, and "transcribe" mode was mangling those stretches into phonetic
+# Tamil script. language_code stays pinned, so pure-Tamil recognition is unchanged.
+# Overridable for A/B testing on a live deployment.
+STT_MODE = os.getenv("SARVAM_STT_MODE", "codemix")
+
 def speech_to_text(audio_data, language_code=None):
     """Transcribes telephony audio in memory using Sarvam Saaras"""
     try:
@@ -33,7 +40,7 @@ def speech_to_text(audio_data, language_code=None):
         response = sarvam_client.speech_to_text.transcribe(
             file=audio_io,
             model="saaras:v3",
-            mode="transcribe",
+            mode=STT_MODE,
             language_code=language_code,
         )
         return response.transcript
@@ -56,12 +63,42 @@ def text_to_speech(text_prompt, target_language_code="kn-IN"):
         print(f"[AI ERROR] TTS Request failed: {e}")
         return None
 
+# Using openrouter/free lets the platform auto-route to active free endpoints
+TARGET_MODEL = "openrouter/free"
+
+def _chat_content(prompt, label):
+    """One OpenRouter round trip; returns the stripped content string ('' when the
+    model returns an empty body, which openrouter/free intermittently does)."""
+    response = openrouter_client.chat.send(
+        model=TARGET_MODEL,
+        messages=[{"role": "user", "content": prompt}]
+    )
+    content = response.choices[0].message.content
+    content = content.strip() if isinstance(content, str) else ""
+    if not content:
+        print(f"[AI WARN] {label}: model returned an empty body")
+    return content
+
+def _chat_json(prompt, label, attempts=2):
+    """Chat round trip that must yield JSON. Retries once on empty/unparseable
+    bodies (openrouter/free's known intermittent failure), logging the raw body
+    so failures are diagnosable. Raises on final failure."""
+    last_err = None
+    for attempt in range(1, attempts + 1):
+        content = None
+        try:
+            content = _chat_content(prompt, label)
+            cleaned = content.replace("```json", "").replace("```", "").strip()
+            return json.loads(cleaned)
+        except Exception as e:
+            last_err = e
+            raw = content[:200] if content is not None else "<request failed>"
+            print(f"[AI WARN] {label}: attempt {attempt}/{attempts} failed ({e}); raw body: {raw!r}")
+    raise last_err if last_err is not None else RuntimeError(f"{label}: no attempts made")
+
 def normalize_and_extract_data(field_type, raw_text):
     """Uses OpenRouter SDK to parse unstructured voice logs into database metrics"""
     try:
-        # Using openrouter/free lets the platform auto-route to active free endpoints
-        TARGET_MODEL = "openrouter/free"
-        
         if field_type == "name":
             prompt = (
                 f"Extract the person's name from this text: '{raw_text}'. "
@@ -84,22 +121,18 @@ def normalize_and_extract_data(field_type, raw_text):
         else:
             prompt = f"Translate this regional text directly into clear English prose: '{raw_text}'. Provide ONLY the English translation string."
 
-        # Calling the chat endpoint using the standard OpenRouter SDK method mapping syntax
-        response = openrouter_client.chat.send(
-            model=TARGET_MODEL,
-            messages=[{"role": "user", "content": prompt}]
-        )
-            
-        result_text = response.choices[0].message.content.strip()
-        
         if field_type == "story":
-            return result_text
-            
-        cleaned_json = result_text.replace("```json", "").replace("```", "").strip()
-        return json.loads(cleaned_json)
-        
+            # Plain prose, not JSON -- retry only the empty-body case.
+            for _ in (1, 2):
+                result_text = _chat_content(prompt, f"extraction[{field_type}]")
+                if result_text:
+                    return result_text
+            return None
+
+        return _chat_json(prompt, f"extraction[{field_type}]")
+
     except Exception as e:
-        print(f"[AI ERROR] OpenRouter extraction execution failed: {e}")
+        print(f"[AI ERROR] OpenRouter extraction execution failed for field '{field_type}': {e}")
         return None
 
 
@@ -119,7 +152,6 @@ def judge_answer(field, transcript, followup_count, language_code):
         return None
 
     try:
-        TARGET_MODEL = "openrouter/free"
         language_label = LANGUAGE_NAMES.get(language_code, "the caller's language")
         topic = FOLLOWUP_TOPICS[field]
 
@@ -137,15 +169,10 @@ def judge_answer(field, transcript, followup_count, language_code):
             f"Do not include markdown code fences or conversational text."
         )
 
-        response = openrouter_client.chat.send(
-            model=TARGET_MODEL,
-            messages=[{"role": "user", "content": prompt}]
-        )
-        result_text = response.choices[0].message.content.strip()
-        cleaned_json = result_text.replace("```json", "").replace("```", "").strip()
-        parsed = json.loads(cleaned_json)
+        parsed = _chat_json(prompt, f"judge_answer[{field}]")
 
         if not isinstance(parsed, dict) or "needs_followup" not in parsed:
+            print(f"[AI WARN] judge_answer[{field}]: parsed JSON missing contract keys: {parsed!r}")
             return None
 
         return {
