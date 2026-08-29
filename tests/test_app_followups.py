@@ -276,10 +276,58 @@ def test_judge_answer_failure_fails_open():
     print("test_judge_answer_failure_fails_open PASS")
 
 
+async def fake_add_call_turn_raises(stream_sid, turn_index, field, question_text, raw_transcript):
+    call_log.append(("db_add_call_turn_attempt", turn_index, field))
+    raise RuntimeError("db unavailable")
+
+
+def test_add_call_turn_failure_does_not_crash_call():
+    # database.add_call_turn has no internal error handling, and this is the one
+    # write in the eligible-field branch that runs inline (not backgrounded) --
+    # so a transient DB failure here must be caught locally and cost only this
+    # turn's raw-transcript logging, not abort the whole call for the caller.
+    call_log.clear()
+    stt = make_fake_speech_to_text({1: "Shiva", 2: "not sure, a few"})
+    with patch("ai_engine.text_to_speech", fake_text_to_speech), \
+         patch("ai_engine.speech_to_text", stt), \
+         patch("ai_engine.judge_answer", return_value={"needs_followup": False, "followup_text": None}), \
+         patch("ai_engine.normalize_and_extract_data", return_value={"hours": 5}), \
+         patch("database.create_call", fake_create_call), \
+         patch("database.add_call_turn", fake_add_call_turn_raises), \
+         patch("database.save_teacher_data", fake_save_teacher_data), \
+         patch("database.finish_call", fake_finish_call), \
+         patch("database.init_db", lambda: asyncio.sleep(0)), \
+         patch("audio_utils.analyze_vad", fake_analyze_vad):
+
+        client = make_client()
+        with client.websocket_connect("/ws") as ws:
+            ws.send_text(json.dumps({"event": "start", "stream_sid": "sid-6"}))
+            drain_chunks(ws, 1)  # opening "name" question
+
+            send_media_burst(ws, marker=1)
+            drain_chunks(ws, 2)  # filler + "hours" question
+
+            # add_call_turn raises here -- call must survive and still advance
+            # to "students" (filler + question), not crash or hang.
+            send_media_burst(ws, marker=2)
+            drain_chunks(ws, 2)  # filler + "students" question
+
+    spoken = [c[1] for c in call_log if c[0] == "tts"]
+    assert spoken[-1] == "நல்லது! உங்க கிட்ட மொத்தம் எத்தனை மாணவங்க படிக்குறாங்க?", spoken
+    # The "name" field also hits fake_add_call_turn_raises via its own backgrounded
+    # transcribe_and_save task -- that failure is pre-existing, isolated behavior
+    # (fire-and-forget task, no crash) and out of scope here. This assertion only
+    # checks the "hours" (foreground) attempt this fix targets.
+    hours_attempts = [c for c in call_log if c[0] == "db_add_call_turn_attempt" and c[2] == "hours"]
+    assert len(hours_attempts) == 1, hours_attempts
+    print("test_add_call_turn_failure_does_not_crash_call PASS")
+
+
 if __name__ == "__main__":
     test_single_followup_then_resolves()
     test_cap_enforced_even_if_llm_always_says_yes()
     test_empty_transcript_relistens()
     test_name_field_unaffected()
     test_judge_answer_failure_fails_open()
+    test_add_call_turn_failure_does_not_crash_call()
     print("ALL TESTS PASSED")

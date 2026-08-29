@@ -264,9 +264,15 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                         else:
                             print(f"[RAW TRANSCRIPTION]: {transcribed_text}")
                             state["topic_transcripts"].append(transcribed_text)
-                            await database.add_call_turn(
-                                stream_sid, current_q_index, current_field, state["last_spoken_text"], transcribed_text
-                            )
+                            try:
+                                await database.add_call_turn(
+                                    stream_sid, current_q_index, current_field, state["last_spoken_text"], transcribed_text
+                                )
+                            except Exception as e:
+                                # A transient DB failure here should cost this one turn's
+                                # raw-transcript logging, not the whole call -- mirrors how
+                                # ai_engine's own calls fail safe rather than propagating.
+                                print(f"[SYSTEM ERROR] Failed to log call turn for field '{current_field}': {e}")
 
                             combined_transcript = " ".join(state["topic_transcripts"])
                             judgment = await asyncio.to_thread(
