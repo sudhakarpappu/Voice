@@ -117,6 +117,7 @@ def test_weekly_survey_and_number_correction():
              verdict("accept", taught="A child learned addition"),
              verdict("accept"),
          ]) as judge, \
+         patch("ai_engine.summarize_details", return_value="கூட்டல் சொல்லிக் கொடுத்தீங்க") as summarize, \
          patch("ai_engine.judge_readback", side_effect=[
              readback(field="classes"), readback(field="classes", value=4), readback(confirmed=True),
          ]) as judge_readback, \
@@ -150,7 +151,9 @@ def test_weekly_survey_and_number_correction():
     assert ("db_finish_call", "completed") in call_log
     spoken = [row[1] for row in call_log if row[0] == "tts"]
     assert app._lang["corrections"]["classes"] in spoken
-    assert any("4 வகுப்புகள்" in text for text in spoken)
+    numbers = app._lang["readback"].format(classes=4, minutes_per_class=30, children_per_class=12)
+    assert f"{numbers}. கூட்டல் சொல்லிக் கொடுத்தீங்க, {app._lang['no_highlight']}. {app._lang['confirm']}" in spoken
+    summarize.assert_called_once_with("A child learned addition", None, app.SARVAM_LANG_CODE)
     assert "Maya" not in str(call_log)
 
 

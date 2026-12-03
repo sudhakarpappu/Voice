@@ -127,9 +127,20 @@ def test_readback_can_only_correct_the_number_requested():
         assert result["field"] is None and result["value"] is None
 
 
+def test_summary_uses_both_saved_fields():
+    say = "கூட்டல் சொல்லிக் கொடுத்தீங்க, ஒரு குழந்தை தனியா கணக்கு போட்டுச்சு."
+    with patch.object(ai_engine, "_chat_json", return_value={"say": say}) as chat:
+        result = ai_engine.summarize_details("Addition", "A child solved a sum alone", "ta-IN")
+    assert result == say.rstrip(".")
+    prompt = chat.call_args.args[0]
+    assert "Addition" in prompt and "A child solved a sum alone" in prompt
+    assert "Tamil" in prompt and "Never repeat or invent anyone's name" in prompt
+
+
 if __name__ == "__main__":
     test_sarvam_speech_requests_use_v4_models()
     test_new_judge_contract_and_model_pin()
     test_invalid_json_retries_and_invalid_actions_fail_open()
     test_readback_can_only_correct_the_number_requested()
+    test_summary_uses_both_saved_fields()
     print("ALL TESTS PASSED")

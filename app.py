@@ -31,45 +31,49 @@ LANGUAGES = {
     "kn": {
         "sarvam_code": "kn-IN",
         "filler_text": "ಸರಿ...",
-        "patience_text": "ಒಂದು ನಿಮಿಷ ಇರಿ...",
-        "closing_text": "ನಿಮ್ಮ ಸಮಯಕ್ಕೆ ತುಂಬಾ ಧನ್ಯವಾದಗಳು. ನಮಸ್ಕಾರ!",
-        "readback": "ಈ ವಾರ {classes} ತರಗತಿಗಳು, ಒಂದಕ್ಕೆ ಸುಮಾರು {minutes_per_class} ನಿಮಿಷ, ಸುಮಾರು {children_per_class} ಮಕ್ಕಳು. ಸರಿಯೇ?",
+        "patience_text": "ಒಂದು ಕ್ಷಣ ಇರಿ...",
+        "closing_text": "ಆಯ್ತು, ಮಾತಾಡಿದ್ದಕ್ಕೆ ತುಂಬಾ ಥ್ಯಾಂಕ್ಸ್. ನಮಸ್ಕಾರ!",
+        "readback": "ಈ ವಾರ {classes} ಕ್ಲಾಸ್, ಒಂದಕ್ಕೆ ಸುಮಾರು {minutes_per_class} ನಿಮಿಷ, ಸುಮಾರು {children_per_class} ಮಕ್ಕಳು",
+        "confirm": "ಸರಿನಾ?",
+        "no_highlight": "ವಿಶೇಷವಾಗಿ ಏನೂ ಆಗಿಲ್ಲ",
         "unknown": "ಗೊತ್ತಿಲ್ಲ",
-        "which_number": "ಯಾವ ಸಂಖ್ಯೆ ತಪ್ಪಾಗಿದೆ?",
+        "which_number": "ಯಾವ ನಂಬರ್ ಸರಿಯಿಲ್ಲ?",
         "corrections": {
-            "classes": "ಎಷ್ಟು ತರಗತಿಗಳನ್ನು ತೆಗೆದುಕೊಂಡಿರಿ?",
-            "minutes_per_class": "ಒಂದು ತರಗತಿ ಸುಮಾರು ಎಷ್ಟು ನಿಮಿಷ ಇತ್ತು?",
-            "children_per_class": "ಒಂದು ತರಗತಿಗೆ ಸುಮಾರು ಎಷ್ಟು ಮಕ್ಕಳು ಬಂದರು?",
+            "classes": "ಎಷ್ಟು ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ?",
+            "minutes_per_class": "ಒಂದು ಕ್ಲಾಸ್ ಸುಮಾರು ಎಷ್ಟು ನಿಮಿಷ ಇತ್ತು?",
+            "children_per_class": "ಒಂದು ಕ್ಲಾಸ್‌ಗೆ ಸುಮಾರು ಎಷ್ಟು ಮಕ್ಕಳು ಬಂದ್ರು?",
         },
-        "off_topic": "ನೀವು ಹೇಳಿದ್ದು ಅರ್ಥವಾಯಿತು.",
-        "urgent": "ನಮ್ಮ ಸಿಬ್ಬಂದಿಯೊಬ್ಬರು ನಿಮಗೆ ಮತ್ತೆ ಕರೆ ಮಾಡುತ್ತಾರೆ.",
+        "off_topic": "ಸರಿ, ಅರ್ಥ ಆಯ್ತು.",
+        "urgent": "ನಮ್ಮ ಟೀಮ್‌ನಿಂದ ಯಾರಾದ್ರೂ ನಿಮಗೆ ಕಾಲ್ ಮಾಡ್ತಾರೆ.",
         "questions": [
-            {"field": "classes", "text": "ನಮಸ್ಕಾರ! ಈ ವಾರ ಎಷ್ಟು ತರಗತಿಗಳನ್ನು ತೆಗೆದುಕೊಂಡಿರಿ? ಒಂದೊಂದು ತರಗತಿ ಸುಮಾರು ಎಷ್ಟು ಹೊತ್ತು ನಡೆಯಿತು?"},
-            {"field": "children", "text": "ಒಂದೊಂದು ತರಗತಿಗೆ ಸುಮಾರು ಎಷ್ಟು ಮಕ್ಕಳು ಬಂದರು?"},
-            {"field": "taught", "text": "ಈ ವಾರ ಮಕ್ಕಳಿಗೆ ಏನು ಕಲಿಸಿದಿರಿ?"},
-            {"field": "highlight", "text": "ಈ ವಾರ ಮಕ್ಕಳ ಜೊತೆ ಏನಾದರೂ ಒಳ್ಳೆಯ ಅಥವಾ ಆಸಕ್ತಿಕರ ವಿಷಯ ನಡೆಯಿತೇ?"},
+            {"field": "classes", "text": "ನಮಸ್ಕಾರ! ಈ ವಾರ ಎಷ್ಟು ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ? ಒಂದು ಕ್ಲಾಸ್ ಸುಮಾರು ಎಷ್ಟು ಹೊತ್ತು ಇತ್ತು?"},
+            {"field": "children", "text": "ಒಂದು ಕ್ಲಾಸ್‌ಗೆ ಸುಮಾರು ಎಷ್ಟು ಮಕ್ಕಳು ಬಂದ್ರು?"},
+            {"field": "taught", "text": "ಈ ವಾರ ಮಕ್ಕಳಿಗೆ ಏನು ಕಲಿಸಿದ್ರಿ?"},
+            {"field": "highlight", "text": "ಈ ವಾರ ಮಕ್ಕಳ ಜೊತೆ ಏನಾದ್ರೂ ಒಳ್ಳೇದು ಅಥವಾ ಇಂಟ್ರೆಸ್ಟಿಂಗ್ ಆಗಿದ್ದು ನಡೀತಾ?"},
         ],
     },
     "ta": {
         "sarvam_code": "ta-IN",
         "filler_text": "சரி...",
-        "patience_text": "ஒரு நிமிஷம் இருங்க...",
-        "closing_text": "உங்கள் நேரத்துக்கு ரொம்ப நன்றி, வணக்கம்!",
-        "readback": "இந்த வாரம் {classes} வகுப்புகள், ஒவ்வொன்றும் சுமார் {minutes_per_class} நிமிடம், வகுப்புக்கு சுமார் {children_per_class} குழந்தைகள். சரியா?",
-        "unknown": "தெரியவில்லை",
-        "which_number": "எந்த எண்ணைத் திருத்த வேண்டும்?",
+        "patience_text": "ஒரு செகண்ட் இருங்க...",
+        "closing_text": "சரிங்க, பேசினதுக்கு ரொம்ப நன்றி. வணக்கம்!",
+        "readback": "இந்த வாரம் {classes} கிளாஸ், ஒரு கிளாஸுக்கு கிட்டத்தட்ட {minutes_per_class} நிமிஷம், {children_per_class} குழந்தைங்க",
+        "confirm": "சரியா?",
+        "no_highlight": "ஸ்பெஷலா எதுவும் நடக்கல",
+        "unknown": "தெரியல",
+        "which_number": "எந்த நம்பர் சரியில்ல?",
         "corrections": {
-            "classes": "எத்தனை வகுப்புகள் எடுத்தீர்கள்?",
-            "minutes_per_class": "ஒரு வகுப்பு சுமார் எத்தனை நிமிடம்?",
-            "children_per_class": "ஒரு வகுப்புக்கு சுமார் எத்தனை குழந்தைகள் வந்தார்கள்?",
+            "classes": "எத்தனை கிளாஸ் எடுத்தீங்க?",
+            "minutes_per_class": "ஒரு கிளாஸ் கிட்டத்தட்ட எத்தனை நிமிஷம்?",
+            "children_per_class": "ஒரு கிளாஸுக்கு கிட்டத்தட்ட எத்தனை குழந்தைங்க வந்தாங்க?",
         },
-        "off_topic": "நீங்கள் சொன்னது புரிகிறது.",
-        "urgent": "எங்கள் குழுவில் ஒருவர் உங்களைத் திரும்ப அழைப்பார்.",
+        "off_topic": "சரிங்க, புரியுது.",
+        "urgent": "நம்ம டீம்ல இருந்து உங்களுக்கு போன் பண்ணுவாங்க.",
         "questions": [
-            {"field": "classes", "text": "வணக்கம்! இந்த வாரம் எத்தனை வகுப்புகள் எடுத்தீர்கள், ஒவ்வொன்றும் சுமார் எவ்வளவு நேரம்?"},
-            {"field": "children", "text": "ஒவ்வொரு வகுப்புக்கும் சுமார் எத்தனை குழந்தைகள் வந்தார்கள்?"},
-            {"field": "taught", "text": "இந்த வாரம் குழந்தைகளுக்கு என்ன கற்றுக்கொடுத்தீர்கள்?"},
-            {"field": "highlight", "text": "இந்த வாரம் குழந்தைகளுடன் ஏதாவது நல்ல அல்லது சுவாரஸ்யமான விஷயம் நடந்ததா?"},
+            {"field": "classes", "text": "வணக்கம்! இந்த வாரம் எத்தனை கிளாஸ் எடுத்தீங்க? ஒரு கிளாஸ் கிட்டத்தட்ட எவ்வளவு நேரம்?"},
+            {"field": "children", "text": "ஒரு கிளாஸுக்கு கிட்டத்தட்ட எத்தனை குழந்தைங்க வந்தாங்க?"},
+            {"field": "taught", "text": "இந்த வாரம் குழந்தைங்களுக்கு என்ன சொல்லிக் கொடுத்தீங்க?"},
+            {"field": "highlight", "text": "இந்த வாரம் குழந்தைங்களோட ஏதாவது நல்லா அல்லது சுவாரஸ்யமா நடந்துச்சா?"},
         ],
     },
 }
@@ -201,7 +205,9 @@ async def ask_readback(websocket, stream_sid, state):
         field: value if value is not None else _lang["unknown"]
         for field, value in readback_values(state).items()
     }
-    await ask(websocket, stream_sid, state, _lang["readback"].format(**values))
+    numbers = _lang["readback"].format(**values)
+    details = state["readback_details"]
+    await ask(websocket, stream_sid, state, " ".join(filter(None, (f"{numbers}.", details, _lang["confirm"]))))
 
 
 async def advance_to_next_topic(websocket, stream_sid, state):
@@ -211,6 +217,18 @@ async def advance_to_next_topic(websocket, stream_sid, state):
     if state["current_q_index"] < len(QUESTIONS):
         await ask(websocket, stream_sid, state, QUESTIONS[state["current_q_index"]]["text"], scripted=True)
     else:
+        answers = state["answers"]
+        taught = answers.get("taught")
+        highlight = answers.get("highlight")
+        no_highlight = state["highlight_answered"] and not highlight
+        details = ""
+        if taught or highlight:
+            details = await wait_for_judge(
+                websocket, stream_sid, ai_engine.summarize_details, taught, highlight, SARVAM_LANG_CODE,
+            )
+        if no_highlight:
+            details = ", ".join(filter(None, (details, _lang["no_highlight"])))
+        state["readback_details"] = f"{details}." if details else ""
         await ask_readback(websocket, stream_sid, state)
 
 
@@ -345,6 +363,8 @@ async def process_turn(websocket, stream_sid, state, audio_snapshot):
         )
         if judgment:
             action = judgment["action"]
+            if action == "accept" and question["field"] == "highlight":
+                state["highlight_answered"] = True
             if action in ("accept", "clarify", "skip"):
                 await save_answers(stream_sid, state, judgment["extracted"])
             if action == "urgent":
@@ -407,6 +427,8 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "topic_transcripts": [],
                     "topic_question": QUESTIONS[0]["text"],
                     "answers": {},
+                    "highlight_answered": False,
+                    "readback_details": "",
                     "correcting": False,
                     "correction_field": None,
                     "seq": 0,
