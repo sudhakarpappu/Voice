@@ -1,3 +1,4 @@
+import asyncio
 import os
 import asyncpg
 from dotenv import load_dotenv
@@ -5,6 +6,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 _pool = None
+_schema_ready = False
+_schema_lock = asyncio.Lock()
 
 async def get_pool():
     global _pool
@@ -82,6 +85,12 @@ async def init_db():
 
 async def create_call(stream_sid):
     """Registers a call the moment it starts, so abandoned calls are still logged"""
+    global _schema_ready
+    if not _schema_ready:
+        async with _schema_lock:
+            if not _schema_ready:
+                await init_db()
+                _schema_ready = True
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(

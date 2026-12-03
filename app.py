@@ -3,6 +3,10 @@ import json
 import base64
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
+from time import monotonic
+
+WORKER_STARTED = monotonic()
 
 import fastapi
 import uvicorn
@@ -14,12 +18,13 @@ import database
 
 @asynccontextmanager
 async def lifespan(app: fastapi.FastAPI):
-    await database.init_db()
-    # Warm scripted TTS in the background at instance boot (not per call): the
-    # opening question is spoken before any per-call warm task could finish, so
-    # this is what makes a cold instance's first opening instant.
-    asyncio.create_task(warm_scripted_cache())
-    yield
+    warm_task = asyncio.create_task(warm_scripted_cache())
+    try:
+        yield
+    finally:
+        warm_task.cancel()
+        await asyncio.gather(warm_task, return_exceptions=True)
+
 
 app = fastapi.FastAPI(lifespan=lifespan)
 
@@ -88,6 +93,11 @@ PATIENCE_TEXT = _lang["patience_text"]
 CLOSING_TEXT = _lang["closing_text"]
 SARVAM_LANG_CODE = _lang["sarvam_code"]
 
+# The first question is bundled as 8 kHz, signed 16-bit mono PCM so that
+# neither Sarvam nor the database is needed to send the greeting. Regenerate
+# both assets if the spoken opening question changes.
+OPENING_PCM = (Path(__file__).parent / "assets" / f"opening-{ACTIVE_LANGUAGE}.pcm").read_bytes()
+
 # If the follow-up judge hasn't answered after this long, speak a short "hold
 # on" line: honest UX for the caller, and it keeps outbound audio flowing --
 # Exotel fails voicebot sessions that go ~10s with no server response, which
@@ -126,8 +136,8 @@ async def get_filler_pcm():
     return await get_scripted_pcm(FILLER_TEXT)
 
 async def warm_scripted_cache():
-    """Pre-synthesizes every fixed line so turns don't pay a TTS round trip."""
-    for text in [FILLER_TEXT, PATIENCE_TEXT, *(q["text"] for q in QUESTIONS), CLOSING_TEXT]:
+    """Pre-synthesize frequently used fixed lines after startup."""
+    for text in [FILLER_TEXT, PATIENCE_TEXT, *(q["text"] for q in QUESTIONS[1:]), CLOSING_TEXT]:
         await get_scripted_pcm(text)
 
 def log_call(stream_sid, msg):
@@ -144,7 +154,7 @@ def log_call(stream_sid, msg):
     field = QUESTIONS[q]["field"] if q < len(QUESTIONS) else "readback"
     print(f"[SEQ {state['seq']:03d} +{elapsed:6.2f}s sid={str(stream_sid)[-6:]} q={q}:{field} fu={state['followup_count']}] {msg}")
 
-async def stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes):
+async def stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes, *, opening=False):
     if not raw_pcm_bytes or not stream_sid:
         return
 
@@ -162,6 +172,8 @@ async def stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes):
         }
         try:
             await websocket.send_text(json.dumps(media_packet))
+            if opening and i == 0:
+                log_call(stream_sid, "[OPENING] First greeting media frame sent")
             await asyncio.sleep(0.02)
         except Exception:
             break
@@ -329,13 +341,25 @@ async def speak_opening(websocket, stream_sid, state):
     """Speaks the greeting as a task so the main loop can start reading (and
     discarding) frames immediately."""
     try:
-        await speak_to_phone(websocket, stream_sid, QUESTIONS[0]["text"], scripted=True)
+        await stream_pcm_to_phone(websocket, stream_sid, OPENING_PCM, opening=True)
         open_listening_window(stream_sid, state)
     except asyncio.CancelledError:
         raise
     except Exception as e:
         log_call(stream_sid, f"[SYSTEM ERROR] Opening speech failed: {e!r} -- opening listening window anyway.")
         open_listening_window(stream_sid, state)
+
+async def register_call(stream_sid):
+    started = asyncio.get_running_loop().time()
+    try:
+        await database.create_call(stream_sid)
+    except Exception as e:
+        log_call(stream_sid, f"[DATABASE] Call registration failed: {type(e).__name__}")
+        return False
+    elapsed = asyncio.get_running_loop().time() - started
+    log_call(stream_sid, f"[DATABASE] Call registered in {elapsed:.2f}s")
+    return True
+
 
 async def process_turn(websocket, stream_sid, state, audio_snapshot):
     """Handle a turn while the socket loop continues reading Exotel frames."""
@@ -346,6 +370,11 @@ async def process_turn(websocket, stream_sid, state, audio_snapshot):
         if not transcript or (len(transcript) == 1 and not transcript.isdecimal()):
             open_listening_window(stream_sid, state)
             return
+
+        # Registration may still be running when the caller gives an answer.
+        # Shield it so disconnect cleanup can finish the same database record.
+        if not await asyncio.shield(state["registration_task"]):
+            raise RuntimeError("Call registration failed")
 
         index = state["current_q_index"]
         if index == len(QUESTIONS):
@@ -398,9 +427,11 @@ async def process_turn(websocket, stream_sid, state, audio_snapshot):
 @app.websocket("/ws")
 async def exotel_voice_handler(websocket: fastapi.WebSocket):
     await websocket.accept()
-    print("\n[SYSTEM] Call line handshaked from Exotel!")
+    accepted_at = asyncio.get_running_loop().time()
+    print(f"[OPENING] WebSocket accepted; worker age {monotonic() - WORKER_STARTED:.3f}s")
     stream_sid = None
     call_status = "disconnected"  # default if the loop exits without an explicit outcome
+    registration_task = None
 
     try:
         while True:
@@ -408,9 +439,10 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
             packet = json.loads(message)
             event_type = packet.get("event")
 
-            if event_type == "start":
+            if event_type == "start" and stream_sid is None:
+                start_received = asyncio.get_running_loop().time()
                 stream_sid = packet.get("stream_sid") or packet.get("start", {}).get("streamSid")
-                print(f"[SYSTEM] Channel Active. Verified ID: {stream_sid}")
+                print(f"[OPENING] Start received {start_received - accepted_at:.3f}s after acceptance")
 
                 # Initialize state metrics for this specific tracking window.
                 # is_processing_api starts True: the bot holds the floor until
@@ -432,7 +464,7 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "correcting": False,
                     "correction_field": None,
                     "seq": 0,
-                    "call_start_time": asyncio.get_event_loop().time(),
+                    "call_start_time": start_received,
                     # When the bot last took the floor -- start of call, or the
                     # phrase break that began a processing turn.
                     "floor_held_since": asyncio.get_event_loop().time(),
@@ -442,17 +474,11 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                 }
                 state = session_states[stream_sid]
 
-                t0 = asyncio.get_event_loop().time()
-                await database.create_call(stream_sid)
-                log_call(stream_sid, f"[SYSTEM] create_call took {asyncio.get_event_loop().time() - t0:.2f}s")
-
-                # Warm every scripted line's TTS cache in the background (no-op
-                # when the lifespan warm already ran) -- doesn't block the opening.
-                asyncio.create_task(warm_scripted_cache())
-
-                # Speak the opening as a task so this loop starts reading frames
-                # immediately -- the socket must never go unread.
+                # Schedule audio first. The receive loop must remain free to
+                # discard talk-over while registration runs independently.
                 state["turn_task"] = asyncio.create_task(speak_opening(websocket, stream_sid, state))
+                registration_task = asyncio.create_task(register_call(stream_sid))
+                state["registration_task"] = registration_task
 
             elif event_type == "media" and stream_sid in session_states:
                 state = session_states[stream_sid]
@@ -513,9 +539,11 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
             turn_task = state.get("turn_task")
             if turn_task and not turn_task.done():
                 turn_task.cancel()
-            del session_states[stream_sid]
-        if stream_sid:
-            await database.finish_call(stream_sid, call_status)
+            try:
+                if await registration_task:
+                    await database.finish_call(stream_sid, call_status)
+            finally:
+                del session_states[stream_sid]
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=5001)

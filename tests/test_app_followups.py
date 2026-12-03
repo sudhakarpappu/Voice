@@ -5,6 +5,7 @@ import json
 import sys
 import os
 import time
+from threading import Event
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -90,6 +91,47 @@ def drain_chunks(ws, n_speaks):
     time.sleep(0.15)
 
 
+def drain_opening(ws):
+    import app
+
+    for _ in range((len(app.OPENING_PCM) + 319) // 320):
+        ws.receive_json()
+    time.sleep(0.15)
+
+
+def test_opening_media_does_not_wait_for_database():
+    import app
+
+    call_log.clear()
+    release_database = Event()
+    registered = Event()
+
+    async def delayed_create_call(stream_sid):
+        await asyncio.to_thread(release_database.wait, 3)
+        await fake_create_call(stream_sid)
+        registered.set()
+
+    with patch("database.create_call", delayed_create_call), \
+         patch("database.finish_call", fake_finish_call), \
+         patch("ai_engine.text_to_speech") as tts:
+        with make_client().websocket_connect("/ws") as ws:
+            started = time.monotonic()
+            ws.send_json({"event": "start", "stream_sid": "opening"})
+            try:
+                message = ws.receive_json()
+                elapsed = time.monotonic() - started
+                assert elapsed < 1.0, elapsed
+                assert not registered.is_set()
+                assert base64.b64decode(message["media"]["payload"]) == app.OPENING_PCM[:320]
+                tts.assert_not_called()
+            finally:
+                release_database.set()
+            ws.send_json({"event": "stop"})
+    assert ("db_create_call", "opening") in call_log
+    assert ("db_finish_call", "ended_by_caller") in call_log
+    print(f"Opening first media: {elapsed * 1000:.1f}ms with call registration held open")
+
+
 def verdict(action, say=None, note=None, **extracted):
     return {"action": action, "say": say, "staff_note": note, "extracted": extracted}
 
@@ -128,7 +170,7 @@ def test_weekly_survey_and_number_correction():
         with make_client().websocket_connect("/ws") as ws:
             ws.send_json({"event": "start", "stream_sid": "weekly"})
             send_media_burst(ws, 9)   # Talk-over must be discarded.
-            drain_chunks(ws, 1)
+            drain_opening(ws)
             send_media_burst(ws, 10)  # Empty STT must reopen listening.
             time.sleep(0.15)
             for marker, output in [(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (6, 1), (7, 1), (8, 1)]:
@@ -179,7 +221,7 @@ def test_off_topic_urgent_and_one_followup_limit():
          patch("audio_utils.analyze_vad", fake_analyze_vad):
         with make_client().websocket_connect("/ws") as ws:
             ws.send_json({"event": "start", "stream_sid": "staff-notes"})
-            drain_chunks(ws, 1)
+            drain_opening(ws)
             for marker, output in [(1, 3), (2, 2), (3, 2), (4, 3), (5, 2)]:
                 send_media_burst(ws, marker)
                 drain_chunks(ws, output)
@@ -233,6 +275,7 @@ def test_timeout_monitor_tiers():
 
 
 if __name__ == "__main__":
+    test_opening_media_does_not_wait_for_database()
     test_weekly_survey_and_number_correction()
     test_off_topic_urgent_and_one_followup_limit()
     test_timeout_monitor_tiers()
