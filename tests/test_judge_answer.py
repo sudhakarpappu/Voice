@@ -74,55 +74,62 @@ def _fake_response(content):
     return resp
 
 
-def test_valid_followup_response():
-    with patch.object(ai_engine.openrouter_client.chat, "send",
-                       return_value=_fake_response(
-                           '{"needs_followup": true, "followup_text": "சரி, இன்னும் குறைச்சு சொல்லுங்க?"}'
-                       )):
-        result = ai_engine.judge_answer("story", "it was good", 0, "ta-IN")
+def test_new_judge_contract_and_model_pin():
+    content = json.dumps({
+        "action": "clarify", "say": "ஒரு வகுப்பு எவ்வளவு நேரம்?",
+        "extracted": {"classes": 3, "minutes_per_class": None, "taught": "out of scope"},
+        "staff_note": None,
+    })
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 1, "system_fingerprint": None,
+            "model": ai_engine.TARGET_MODEL,
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content},
+            }],
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http_client:
+        client = ai_engine.OpenRouter(api_key="fake", client=http_client)
+        with patch.object(ai_engine, "openrouter_client", client):
+            result = ai_engine.judge_answer("classes", "3", 0, "ta-IN")
     assert result == {
-        "needs_followup": True,
-        "followup_text": "சரி, இன்னும் குறைச்சு சொல்லுங்க?",
+        "action": "clarify", "say": "ஒரு வகுப்பு எவ்வளவு நேரம்?",
+        "extracted": {"classes": 3}, "staff_note": None,
     }
-    print("test_valid_followup_response PASS")
+    request, = requests
+    assert request["model"] == ai_engine.TARGET_MODEL
+    assert request["model"] != "openrouter/free"
+    prompt = request["messages"][0]["content"]
+    assert 'topic: classes' in prompt and '"3"' in prompt and 'Tamil script' in prompt
+    assert 'Kannada script' in ai_engine.build_judge_prompt("children", "12", 0, "kn-IN")
 
 
-def test_valid_no_followup_response():
-    with patch.object(ai_engine.openrouter_client.chat, "send",
-                       return_value=_fake_response('{"needs_followup": false, "followup_text": null}')):
-        result = ai_engine.judge_answer("hours", "6 hours", 0, "ta-IN")
-    assert result == {"needs_followup": False, "followup_text": None}
-    print("test_valid_no_followup_response PASS")
+def test_invalid_json_retries_and_invalid_actions_fail_open():
+    with patch.object(ai_engine.openrouter_client.chat, "send", side_effect=[
+        _fake_response(""), _fake_response('{"action":"accept","extracted":{"children_per_class":12}}'),
+    ]) as send:
+        assert ai_engine.judge_answer("children", "12", 0, "ta-IN")["extracted"] == {"children_per_class": 12}
+    assert send.call_count == 2
+    with patch.object(ai_engine.openrouter_client.chat, "send", return_value=_fake_response('{"action":"other"}')):
+        assert ai_engine.judge_answer("children", "12", 0, "ta-IN") is None
 
 
-def test_malformed_json_returns_none():
-    with patch.object(ai_engine.openrouter_client.chat, "send",
-                       return_value=_fake_response("not json at all")):
-        result = ai_engine.judge_answer("hours", "6 hours", 0, "ta-IN")
-    assert result is None
-    print("test_malformed_json_returns_none PASS")
-
-
-def test_exception_returns_none():
-    with patch.object(ai_engine.openrouter_client.chat, "send", side_effect=RuntimeError("boom")):
-        result = ai_engine.judge_answer("students", "not sure", 0, "ta-IN")
-    assert result is None
-    print("test_exception_returns_none PASS")
-
-
-def test_ineligible_field_returns_none_without_calling_llm():
-    with patch.object(ai_engine.openrouter_client.chat, "send") as mock_send:
-        result = ai_engine.judge_answer("name", "Shiva", 0, "ta-IN")
-    assert result is None
-    mock_send.assert_not_called()
-    print("test_ineligible_field_returns_none_without_calling_llm PASS")
+def test_readback_can_only_correct_the_number_requested():
+    with patch.object(ai_engine, "_chat_json", return_value={
+        "field": "classes", "value": 4, "confirmed": False,
+    }):
+        result = ai_engine.judge_readback("4", {"minutes_per_class": 30}, "minutes_per_class")
+        assert result["field"] is None and result["value"] is None
 
 
 if __name__ == "__main__":
     test_sarvam_speech_requests_use_v4_models()
-    test_valid_followup_response()
-    test_valid_no_followup_response()
-    test_malformed_json_returns_none()
-    test_exception_returns_none()
-    test_ineligible_field_returns_none_without_calling_llm()
+    test_new_judge_contract_and_model_pin()
+    test_invalid_json_retries_and_invalid_actions_fail_open()
+    test_readback_can_only_correct_the_number_requested()
     print("ALL TESTS PASSED")

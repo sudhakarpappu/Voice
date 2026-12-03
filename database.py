@@ -22,7 +22,7 @@ async def init_db():
                 stream_sid TEXT UNIQUE,
                 name_tamil TEXT,
                 name_english TEXT,
-                hours_taught INTEGER,
+                hours_taught DOUBLE PRECISION,
                 students_count INTEGER,
                 impact_story TEXT,
                 timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -42,6 +42,30 @@ async def init_db():
                 started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 ended_at TIMESTAMP
             )
+        ''')
+        await conn.execute('''
+            ALTER TABLE calls
+                ADD COLUMN IF NOT EXISTS staff_note TEXT,
+                ADD COLUMN IF NOT EXISTS urgent BOOLEAN NOT NULL DEFAULT FALSE
+        ''')
+        await conn.execute('''
+            ALTER TABLE feedback
+                ADD COLUMN IF NOT EXISTS classes INTEGER,
+                ADD COLUMN IF NOT EXISTS minutes_per_class INTEGER,
+                ADD COLUMN IF NOT EXISTS taught TEXT
+        ''')
+        await conn.execute('''
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM pg_attribute
+                    WHERE attrelid = 'feedback'::regclass
+                      AND attname = 'hours_taught'
+                      AND atttypid = 'integer'::regtype
+                ) THEN
+                    ALTER TABLE feedback ALTER COLUMN hours_taught TYPE DOUBLE PRECISION;
+                END IF;
+            END $$;
         ''')
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS call_turns (
@@ -65,15 +89,16 @@ async def create_call(stream_sid):
             stream_sid,
         )
 
-async def add_call_turn(stream_sid, turn_index, field, question_text, raw_transcript):
-    """Records one asked-question/answered-transcript pair for the internal log"""
+async def add_staff_note(stream_sid, note, *, urgent):
+    """Append a name-free staff summary and retain any earlier urgent flag."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
-            "INSERT INTO call_turns (stream_sid, turn_index, field, question_text, raw_transcript) "
-            "VALUES ($1, $2, $3, $4, $5)",
-            stream_sid, turn_index, field, question_text, raw_transcript,
+            "UPDATE calls SET staff_note = concat_ws(E'\\n', staff_note, $2::text), "
+            "urgent = urgent OR $3 WHERE stream_sid = $1",
+            stream_sid, note, urgent,
         )
+
 
 async def finish_call(stream_sid, status):
     """Marks a call's final outcome when the connection ends"""
@@ -85,23 +110,16 @@ async def finish_call(stream_sid, status):
         )
 
 async def save_teacher_data(stream_sid, data_dict):
-    """Saves or updates teacher phone logs cleanly"""
+    """Upsert the extracted weekly survey values in one statement."""
+    if not data_dict:
+        return
+    fields = list(data_dict)
+    parameters = ", ".join(f"${i + 2}" for i in range(len(fields)))
+    updates = ", ".join(f"{field} = EXCLUDED.{field}" for field in fields)
     pool = await get_pool()
     async with pool.acquire() as conn:
-        # Insert placeholder if stream_sid is new, else ignore
         await conn.execute(
-            "INSERT INTO feedback (stream_sid) VALUES ($1) ON CONFLICT (stream_sid) DO NOTHING",
-            stream_sid,
+            f"INSERT INTO feedback (stream_sid, {', '.join(fields)}) VALUES ($1, {parameters}) "
+            f"ON CONFLICT (stream_sid) DO UPDATE SET {updates}",
+            stream_sid, *data_dict.values(),
         )
-
-        if not data_dict:
-            return
-
-        # Dynamically build update string based on what fields were captured
-        fields = list(data_dict.keys())
-        values = list(data_dict.values())
-        set_clause = ", ".join(f"{field} = ${i + 1}" for i, field in enumerate(fields))
-        query = f"UPDATE feedback SET {set_clause} WHERE stream_sid = ${len(fields) + 1}"
-
-        await conn.execute(query, *values, stream_sid)
-        print(f"[DATABASE] Saved transaction data for session {stream_sid}")
