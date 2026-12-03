@@ -137,10 +137,45 @@ def test_summary_uses_both_saved_fields():
     assert "Tamil" in prompt and "Never repeat or invent anyone's name" in prompt
 
 
+def test_highlight_story_is_never_a_number_question():
+    story = "ஒரு குழந்தை முதல் முறையாக தனியாக கதை படித்தது"
+    prompt = ai_engine.build_judge_prompt("highlight", story, 0, "ta-IN")
+    assert "Never ask for a number" in prompt and "Not allowed on this topic" in prompt
+    assert "Ask only for a missing number" in ai_engine.build_judge_prompt("classes", "3", 0, "ta-IN")
+    assert "Never ask for a number" in ai_engine.build_judge_prompt("taught", "art", 0, "ta-IN")
+    asked_again = {
+        "action": "clarify", "say": "எத்தனை குழந்தைகள்?",
+        "extracted": {"highlight": "A child read a story alone"}, "staff_note": None,
+    }
+    with patch.object(ai_engine, "_chat_json", return_value=asked_again):
+        result = ai_engine.judge_answer("highlight", story, 0, "ta-IN")
+    assert result["action"] == "accept"
+    assert result["extracted"] == {"highlight": "A child read a story alone"}
+
+
+def test_summary_compresses_a_story_highlight():
+    say = "கூட்டல் சொல்லிக் கொடுத்தீங்க, ஒரு குழந்தை முதல் முறை படிச்சது"
+    with patch.object(ai_engine, "_chat_json", return_value={"say": say}) as chat:
+        assert ai_engine.summarize_details("Addition", "A child read alone for the first time", "ta-IN") == say
+    assert "never retell it" in chat.call_args.args[0] and "at most 5 words" in chat.call_args.args[0]
+    too_long = " ".join(["சொல்லு"] * 15)
+    with patch.object(ai_engine, "_chat_json", return_value={"say": too_long}):
+        assert ai_engine.summarize_details("Addition", "story", "ta-IN") == ""
+
+
+def test_readback_reports_a_disputed_summary():
+    with patch.object(ai_engine, "_chat_json", return_value={"confirmed": False, "other_wrong": True}):
+        result = ai_engine.judge_readback("the story was different", {"classes": 3})
+    assert result["other_wrong"] is True and result["field"] is None
+
+
 if __name__ == "__main__":
     test_sarvam_speech_requests_use_v4_models()
     test_new_judge_contract_and_model_pin()
     test_invalid_json_retries_and_invalid_actions_fail_open()
     test_readback_can_only_correct_the_number_requested()
     test_summary_uses_both_saved_fields()
+    test_highlight_story_is_never_a_number_question()
+    test_summary_compresses_a_story_highlight()
+    test_readback_reports_a_disputed_summary()
     print("ALL TESTS PASSED")

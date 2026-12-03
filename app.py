@@ -32,12 +32,12 @@ app = fastapi.FastAPI(lifespan=lifespan)
 # (natural spoken register, not formal/literary), the filler acknowledgement,
 # the closing line, and the Sarvam BCP-47 code used for both STT and TTS.
 LANGUAGES = {
-    # NEEDS REVIEW: Kannada script, read-back and fallback lines.
+    # NEEDS REVIEW: Kannada script, read-back, fallback and thank-you lines.
     "kn": {
         "sarvam_code": "kn-IN",
-        "filler_text": "ಸರಿ...",
+        "filler_text": "ಧನ್ಯವಾದ...",
         "patience_text": "ಒಂದು ಕ್ಷಣ ಇರಿ...",
-        "closing_text": "ಆಯ್ತು, ಮಾತಾಡಿದ್ದಕ್ಕೆ ತುಂಬಾ ಥ್ಯಾಂಕ್ಸ್. ನಮಸ್ಕಾರ!",
+        "closing_text": "ಮಾತಾಡಿದ್ದಕ್ಕೆ ತುಂಬಾ ಧನ್ಯವಾದ. ನಮಸ್ಕಾರ!",
         "readback": "ಈ ವಾರ {classes} ಕ್ಲಾಸ್, ಒಂದಕ್ಕೆ ಸುಮಾರು {minutes_per_class} ನಿಮಿಷ, ಸುಮಾರು {children_per_class} ಮಕ್ಕಳು",
         "confirm": "ಸರಿನಾ?",
         "no_highlight": "ವಿಶೇಷವಾಗಿ ಏನೂ ಆಗಿಲ್ಲ",
@@ -48,7 +48,7 @@ LANGUAGES = {
             "minutes_per_class": "ಒಂದು ಕ್ಲಾಸ್ ಸುಮಾರು ಎಷ್ಟು ನಿಮಿಷ ಇತ್ತು?",
             "children_per_class": "ಒಂದು ಕ್ಲಾಸ್‌ಗೆ ಸುಮಾರು ಎಷ್ಟು ಮಕ್ಕಳು ಬಂದ್ರು?",
         },
-        "off_topic": "ಸರಿ, ಅರ್ಥ ಆಯ್ತು.",
+        "off_topic": "ಧನ್ಯವಾದ, ಅರ್ಥ ಆಯ್ತು.",
         "urgent": "ನಮ್ಮ ಟೀಮ್‌ನಿಂದ ಯಾರಾದ್ರೂ ನಿಮಗೆ ಕಾಲ್ ಮಾಡ್ತಾರೆ.",
         "questions": [
             {"field": "classes", "text": "ನಮಸ್ಕಾರ! ಈ ವಾರ ಎಷ್ಟು ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ? ಒಂದು ಕ್ಲಾಸ್ ಸುಮಾರು ಎಷ್ಟು ಹೊತ್ತು ಇತ್ತು?"},
@@ -59,9 +59,9 @@ LANGUAGES = {
     },
     "ta": {
         "sarvam_code": "ta-IN",
-        "filler_text": "சரி...",
+        "filler_text": "நன்றி...",
         "patience_text": "ஒரு செகண்ட் இருங்க...",
-        "closing_text": "சரிங்க, பேசினதுக்கு ரொம்ப நன்றி. வணக்கம்!",
+        "closing_text": "பேசினதுக்கு ரொம்ப நன்றி. வணக்கம்!",
         "readback": "இந்த வாரம் {classes} கிளாஸ், ஒரு கிளாஸுக்கு கிட்டத்தட்ட {minutes_per_class} நிமிஷம், {children_per_class} குழந்தைங்க",
         "confirm": "சரியா?",
         "no_highlight": "ஸ்பெஷலா எதுவும் நடக்கல",
@@ -72,7 +72,7 @@ LANGUAGES = {
             "minutes_per_class": "ஒரு கிளாஸ் கிட்டத்தட்ட எத்தனை நிமிஷம்?",
             "children_per_class": "ஒரு கிளாஸுக்கு கிட்டத்தட்ட எத்தனை குழந்தைங்க வந்தாங்க?",
         },
-        "off_topic": "சரிங்க, புரியுது.",
+        "off_topic": "நன்றிங்க, புரியுது.",
         "urgent": "நம்ம டீம்ல இருந்து உங்களுக்கு போன் பண்ணுவாங்க.",
         "questions": [
             {"field": "classes", "text": "வணக்கம்! இந்த வாரம் எத்தனை கிளாஸ் எடுத்தீங்க? ஒரு கிளாஸ் கிட்டத்தட்ட எவ்வளவு நேரம்?"},
@@ -285,6 +285,12 @@ async def process_readback(websocket, stream_sid, state, transcript):
     elif result["confirmed"] and not state["correcting"]:
         await close_completed_call(websocket, stream_sid, state)
         return
+    elif result["other_wrong"] and not result["field"]:
+        # The caller disputes the spoken summary, not a number. Asking for a
+        # number cannot fix that, so leave a note for staff and end politely.
+        await database.add_staff_note(stream_sid, "Caller said the spoken summary was not right.", urgent=False)
+        await close_completed_call(websocket, stream_sid, state)
+        return
     elif result["field"] and result["value"] is not None:
         await save_answers(stream_sid, state, {result["field"]: result["value"]})
     elif result["field"] and not correction:
@@ -295,6 +301,11 @@ async def process_readback(websocket, stream_sid, state, transcript):
     elif not state["correcting"]:
         state["correcting"] = True
         await ask(websocket, stream_sid, state, _lang["which_number"], scripted=True)
+        return
+    else:
+        # Asked once already and still no number: do not loop on the read-back.
+        await database.add_staff_note(stream_sid, "Caller did not confirm the read-back and named no number.", urgent=False)
+        await close_completed_call(websocket, stream_sid, state)
         return
 
     state["correcting"] = False

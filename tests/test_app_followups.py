@@ -136,8 +136,8 @@ def verdict(action, say=None, note=None, **extracted):
     return {"action": action, "say": say, "staff_note": note, "extracted": extracted}
 
 
-def readback(*, confirmed=False, field=None, value=None):
-    return {"confirmed": confirmed, "field": field, "value": value, "urgent": False, "staff_note": None}
+def readback(*, confirmed=False, field=None, value=None, other_wrong=False):
+    return {"confirmed": confirmed, "other_wrong": other_wrong, "field": field, "value": value, "urgent": False, "staff_note": None}
 
 
 def test_weekly_survey_and_number_correction():
@@ -236,6 +236,64 @@ def test_off_topic_urgent_and_one_followup_limit():
     assert spoken[-1] == app.QUESTIONS[3]["text"]
 
 
+def run_readback_loop(readbacks, sid):
+    # Four answers, then one burst per read-back reply.
+    call_log.clear()
+    transcripts = {1: "3", 2: "30", 3: "12", 4: "art", 5: "no", 6: "different", 7: "not a number"}
+    with patch("ai_engine.text_to_speech", fake_text_to_speech), \
+         patch("ai_engine.speech_to_text", side_effect=make_fake_speech_to_text(transcripts)), \
+         patch("ai_engine.judge_answer", side_effect=[
+             verdict("accept", classes=3, minutes_per_class=30),
+             verdict("accept", children_per_class=12),
+             verdict("accept", taught="Art"),
+             verdict("accept", highlight="A child read alone"),
+         ]), \
+         patch("ai_engine.summarize_details", return_value="art"), \
+         patch("ai_engine.judge_readback", side_effect=readbacks), \
+         patch("database.create_call", fake_create_call), \
+         patch("database.add_staff_note", fake_add_staff_note), \
+         patch("database.save_teacher_data", fake_save_teacher_data), \
+         patch("database.finish_call", fake_finish_call), \
+         patch("audio_utils.analyze_vad", fake_analyze_vad):
+        with make_client().websocket_connect("/ws") as ws:
+            ws.send_json({"event": "start", "stream_sid": sid})
+            drain_opening(ws)
+            outputs = [2, 2, 2, 2] + [1] * len(readbacks)
+            for marker, output in enumerate(outputs, start=1):
+                send_media_burst(ws, marker)
+                drain_chunks(ws, output)
+    return [row[1] for row in call_log if row[0] == "tts"]
+
+
+def test_readback_asks_for_a_number_only_once():
+    import app
+
+    spoken = run_readback_loop([readback(), readback()], "no-loop")
+    assert spoken.count(app._lang["which_number"]) == 1
+    assert spoken[-1] == app.CLOSING_TEXT
+    assert ("staff_note", "Caller did not confirm the read-back and named no number.", False) in call_log
+    assert ("db_finish_call", "completed") in call_log
+
+
+def test_disputed_summary_ends_politely_without_number_question():
+    import app
+
+    spoken = run_readback_loop([{**readback(), "other_wrong": True}], "disputed")
+    assert app._lang["which_number"] not in spoken
+    assert spoken[-1] == app.CLOSING_TEXT
+    assert ("staff_note", "Caller said the spoken summary was not right.", False) in call_log
+
+
+def test_thank_you_replaces_okay_lines():
+    import app
+
+    for lines in (app.LANGUAGES["ta"], app.LANGUAGES["kn"]):
+        for key in ("filler_text", "closing_text", "off_topic"):
+            assert "சரி" not in lines[key] and "ಸರಿ" not in lines[key], key
+    assert app.LANGUAGES["ta"]["filler_text"].startswith("நன்றி")
+    assert app.LANGUAGES["kn"]["filler_text"].startswith("ಧನ್ಯವಾದ")
+
+
 class FakeWebSocket:
     def __init__(self):
         self.closed = False
@@ -278,5 +336,8 @@ if __name__ == "__main__":
     test_opening_media_does_not_wait_for_database()
     test_weekly_survey_and_number_correction()
     test_off_topic_urgent_and_one_followup_limit()
+    test_readback_asks_for_a_number_only_once()
+    test_disputed_summary_ends_politely_without_number_question()
+    test_thank_you_replaces_okay_lines()
     test_timeout_monitor_tiers()
     print("ALL TESTS PASSED")
