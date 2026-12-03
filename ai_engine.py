@@ -23,12 +23,14 @@ sarvam_client = SarvamAI(api_subscription_key=SARVAM_KEY)
 # This ensures it stays alive in memory across the entire duration of the phone call!
 openrouter_client = OpenRouter(api_key=OPENROUTER_KEY)
 
-# saaras:v3 STT mode. "codemix" keeps English words as English instead of forcing
-# them into the pinned language's script -- callers here routinely mix English
-# into Tamil, and "transcribe" mode was mangling those stretches into phonetic
-# Tamil script. language_code stays pinned, so pure-Tamil recognition is unchanged.
+# "codemix" keeps English words in English script when callers mix languages.
 # Overridable for A/B testing on a live deployment.
 STT_MODE = os.getenv("SARVAM_STT_MODE", "codemix")
+
+BULBUL_SPEAKERS = {
+    "ta-IN": "gokul_ta_narration",
+    "kn-IN": "chetan_kn_conversation",
+}
 
 def speech_to_text(audio_data, language_code=None):
     """Transcribes telephony audio in memory using Sarvam Saaras"""
@@ -39,7 +41,7 @@ def speech_to_text(audio_data, language_code=None):
 
         response = sarvam_client.speech_to_text.transcribe(
             file=audio_io,
-            model="saaras:v3",
+            model="saaras:v4",
             mode=STT_MODE,
             language_code=language_code,
         )
@@ -52,13 +54,15 @@ def text_to_speech(text_prompt, target_language_code="kn-IN"):
     """Generates phone-optimized base64 PCM frames via Sarvam Bulbul"""
     try:
         response = sarvam_client.text_to_speech.convert(
-            model="bulbul:v3",
+            model="bulbul:v4-flash",
             text=text_prompt,
-            target_language_code=target_language_code,
-            speaker="shubh"
+            language_code=target_language_code,
+            speaker=BULBUL_SPEAKERS.get(target_language_code, "shubh_enhi_ads"),
+            speech_sample_rate=8000,
+            output_audio_codec="wav",
         )
-        high_res_bytes = base64.b64decode(response.audios[0])
-        return audio_utils.transcode_to_exotel_pcm(high_res_bytes)
+        wav_bytes = base64.b64decode(response.audios[0])
+        return audio_utils.transcode_to_exotel_pcm(wav_bytes)
     except Exception as e:
         print(f"[AI ERROR] TTS Request failed: {e}")
         return None
