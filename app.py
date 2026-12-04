@@ -3,6 +3,10 @@ import json
 import base64
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
+from time import monotonic
+
+WORKER_STARTED = monotonic()
 
 import fastapi
 import uvicorn
@@ -14,12 +18,13 @@ import database
 
 @asynccontextmanager
 async def lifespan(app: fastapi.FastAPI):
-    await database.init_db()
-    # Warm scripted TTS in the background at instance boot (not per call): the
-    # opening question is spoken before any per-call warm task could finish, so
-    # this is what makes a cold instance's first opening instant.
-    asyncio.create_task(warm_scripted_cache())
-    yield
+    warm_task = asyncio.create_task(warm_scripted_cache())
+    try:
+        yield
+    finally:
+        warm_task.cancel()
+        await asyncio.gather(warm_task, return_exceptions=True)
+
 
 app = fastapi.FastAPI(lifespan=lifespan)
 
@@ -27,28 +32,43 @@ app = fastapi.FastAPI(lifespan=lifespan)
 # (natural spoken register, not formal/literary), the filler acknowledgement,
 # the closing line, and the Sarvam BCP-47 code used for both STT and TTS.
 LANGUAGES = {
+    # NEEDS REVIEW: Kannada script, holding, read-back, review and thank-you lines.
     "kn": {
         "sarvam_code": "kn-IN",
-        "filler_text": "ಸರಿ...",
-        "patience_text": "ಒಂದು ನಿಮಿಷ ಇರಿ...",
-        "closing_text": "ನಿಮ್ಮ ಎಲ್ಲಾ ಉತ್ತರಗಳು ಸೇವ್ ಆಗಿವೆ. ತುಂಬಾ ಧನ್ಯವಾದಗಳು, ನಮಸ್ಕಾರ!",
+        "filler_text": "ಧನ್ಯವಾದ...",
+        "patience_text": "ಒಂದು ಕ್ಷಣ ಇರಿ...",
+        "closing_text": "ಮಾತಾಡಿದ್ದಕ್ಕೆ ತುಂಬಾ ಧನ್ಯವಾದ. ನಮಸ್ಕಾರ!",
+        "holding": "ಒಂದು ನಿಮಿಷ, ನೀವು ಹೇಳಿದ್ದರ ಚಿಕ್ಕ ಸಾರಾಂಶ ತಯಾರು ಮಾಡ್ತಿದ್ದೇನೆ.",
+        "readback": "ಈ ವಾರ {classes} ಕ್ಲಾಸ್, ಒಂದಕ್ಕೆ ಸುಮಾರು {minutes_per_class} ನಿಮಿಷ, ಸುಮಾರು {children_per_class} ಮಕ್ಕಳು",
+        "confirm": "ಸರಿನಾ?",
+        "unknown": "ಗೊತ್ತಿಲ್ಲ",
+        "review": "ಧನ್ಯವಾದ. ನಮ್ಮ ಟೀಮ್ ಇದನ್ನ ಚೆಕ್ ಮಾಡ್ತಾರೆ.",
+        "off_topic": "ಧನ್ಯವಾದ, ಅರ್ಥ ಆಯ್ತು.",
+        "urgent": "ನಮ್ಮ ಟೀಮ್‌ನಿಂದ ಯಾರಾದ್ರೂ ನಿಮಗೆ ಕಾಲ್ ಮಾಡ್ತಾರೆ.",
         "questions": [
-            {"field": "name", "text": "ನಮಸ್ಕಾರ! ನಿಮ್ಮ ಹೆಸರು ಏನು?"},
-            {"field": "hours", "text": "ಸೂಪರ್! ಈ ವಾರ ನೀವು ಎಷ್ಟು ಗಂಟೆ ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ?"},
-            {"field": "students", "text": "ಚೆನ್ನಾಗಿದೆ! ನಿಮ್ಮ ಹತ್ರ ಒಟ್ಟು ಎಷ್ಟು ವಿದ್ಯಾರ್ಥಿಗಳು ಓದ್ತಿದಾರೆ?"},
-            {"field": "story", "text": "ಧನ್ಯವಾದ. ನಿಮ್ಮ ವಿದ್ಯಾರ್ಥಿಗಳ ಜೀವನದಲ್ಲಿ ನಡೆದ ಒಂದು ಒಳ್ಳೆ ಘಟನೆನ ಸಂಕ್ಷಿಪ್ತವಾಗಿ ಹೇಳ್ತೀರಾ?"},
+            {"field": "classes", "text": "ನಮಸ್ಕಾರ! ಈ ವಾರ ಎಷ್ಟು ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ? ಒಂದು ಕ್ಲಾಸ್ ಸುಮಾರು ಎಷ್ಟು ಹೊತ್ತು ಇತ್ತು?"},
+            {"field": "children", "text": "ಒಂದು ಕ್ಲಾಸ್‌ಗೆ ಸುಮಾರು ಎಷ್ಟು ಮಕ್ಕಳು ಬಂದ್ರು?"},
+            {"field": "taught", "text": "ಈ ವಾರ ಮಕ್ಕಳಿಗೆ ಏನು ಕಲಿಸಿದ್ರಿ?"},
+            {"field": "highlight", "text": "ಈ ವಾರ ಮಕ್ಕಳ ಜೊತೆ ಏನಾದ್ರೂ ಒಳ್ಳೇದು ಅಥವಾ ಇಂಟ್ರೆಸ್ಟಿಂಗ್ ಆಗಿದ್ದು ನಡೀತಾ?"},
         ],
     },
     "ta": {
         "sarvam_code": "ta-IN",
-        "filler_text": "சரி...",
-        "patience_text": "ஒரு நிமிஷம் இருங்க...",
-        "closing_text": "உங்க எல்லா பதில்களும் சேவ் ஆகிடுச்சு. ரொம்ப நன்றி, வணக்கம்!",
+        "filler_text": "நன்றி...",
+        "patience_text": "ஒரு செகண்ட் இருங்க...",
+        "closing_text": "பேசினதுக்கு ரொம்ப நன்றி. வணக்கம்!",
+        "holding": "ஒரு நிமிஷம், நீங்க சொன்னதோட சின்ன சுருக்கம் தயார் பண்றேன்.",
+        "readback": "இந்த வாரம் {classes} கிளாஸ், ஒரு கிளாஸுக்கு கிட்டத்தட்ட {minutes_per_class} நிமிஷம், {children_per_class} குழந்தைங்க",
+        "confirm": "சரியா?",
+        "unknown": "தெரியல",
+        "review": "நன்றி. நம்ம டீம் இதை செக் பண்ணுவாங்க.",
+        "off_topic": "நன்றிங்க, புரியுது.",
+        "urgent": "நம்ம டீம்ல இருந்து உங்களுக்கு போன் பண்ணுவாங்க.",
         "questions": [
-            {"field": "name", "text": "வணக்கம்! உங்க பேரு என்ன?"},
-            {"field": "hours", "text": "சூப்பர்! இந்த வாரம் நீங்க எத்தனை மணி நேரம் கிளாஸ் எடுத்தீங்க?"},
-            {"field": "students", "text": "நல்லது! உங்க கிட்ட மொத்தம் எத்தனை மாணவங்க படிக்குறாங்க?"},
-            {"field": "story", "text": "நன்றி. உங்க மாணவங்களோட வாழ்க்கையில நடந்த ஒரு நல்ல சம்பவத்த சுருக்கமா சொல்றீங்களா?"},
+            {"field": "classes", "text": "வணக்கம்! இந்த வாரம் எத்தனை கிளாஸ் எடுத்தீங்க? ஒரு கிளாஸ் கிட்டத்தட்ட எவ்வளவு நேரம்?"},
+            {"field": "children", "text": "ஒரு கிளாஸுக்கு கிட்டத்தட்ட எத்தனை குழந்தைங்க வந்தாங்க?"},
+            {"field": "taught", "text": "இந்த வாரம் குழந்தைங்களுக்கு என்ன சொல்லிக் கொடுத்தீங்க?"},
+            {"field": "highlight", "text": "இந்த வாரம் குழந்தைங்களோட ஏதாவது நல்லா அல்லது சுவாரஸ்யமா நடந்துச்சா?"},
         ],
     },
 }
@@ -61,7 +81,13 @@ QUESTIONS = _lang["questions"]
 FILLER_TEXT = _lang["filler_text"]
 PATIENCE_TEXT = _lang["patience_text"]
 CLOSING_TEXT = _lang["closing_text"]
+HOLDING_TEXT = _lang["holding"]
 SARVAM_LANG_CODE = _lang["sarvam_code"]
+
+# The first question is bundled as 8 kHz, signed 16-bit mono PCM so that
+# neither Sarvam nor the database is needed to send the greeting. Regenerate
+# both assets if the spoken opening question changes.
+OPENING_PCM = (Path(__file__).parent / "assets" / f"opening-{ACTIVE_LANGUAGE}.pcm").read_bytes()
 
 # If the follow-up judge hasn't answered after this long, speak a short "hold
 # on" line: honest UX for the caller, and it keeps outbound audio flowing --
@@ -69,8 +95,7 @@ SARVAM_LANG_CODE = _lang["sarvam_code"]
 # matches where live calls kept dying.
 PATIENCE_AFTER_SECONDS = 4.0
 
-FOLLOWUP_ELIGIBLE_FIELDS = {"hours", "students", "story"}
-MAX_FOLLOWUPS = 2
+MAX_FOLLOWUPS = 1
 
 # Idle thresholds for call_timeout_monitor: keep the aggressive cutoff only while
 # the caller has never spoken (a truly abandoned call); once they've engaged,
@@ -102,8 +127,8 @@ async def get_filler_pcm():
     return await get_scripted_pcm(FILLER_TEXT)
 
 async def warm_scripted_cache():
-    """Pre-synthesizes every fixed line so turns don't pay a TTS round trip."""
-    for text in [FILLER_TEXT, PATIENCE_TEXT, *(q["text"] for q in QUESTIONS), CLOSING_TEXT]:
+    """Pre-synthesize frequently used fixed lines after startup."""
+    for text in [FILLER_TEXT, PATIENCE_TEXT, HOLDING_TEXT, *(q["text"] for q in QUESTIONS[1:]), CLOSING_TEXT]:
         await get_scripted_pcm(text)
 
 def log_call(stream_sid, msg):
@@ -117,49 +142,10 @@ def log_call(stream_sid, msg):
     state["seq"] += 1
     elapsed = asyncio.get_event_loop().time() - state["call_start_time"]
     q = state["current_q_index"]
-    field = QUESTIONS[q]["field"] if q < len(QUESTIONS) else "done"
+    field = QUESTIONS[q]["field"] if q < len(QUESTIONS) else "confirm"
     print(f"[SEQ {state['seq']:03d} +{elapsed:6.2f}s sid={str(stream_sid)[-6:]} q={q}:{field} fu={state['followup_count']}] {msg}")
 
-async def transcribe_and_save(stream_sid, turn_index, field, question_text, audio_bytes):
-    """Runs STT, turn logging, and extraction fully off the critical path -- nothing
-    about the next spoken question depends on the caller's answer text."""
-    t0 = asyncio.get_event_loop().time()
-    transcribed_text = await asyncio.to_thread(ai_engine.speech_to_text, audio_bytes, SARVAM_LANG_CODE)
-    stt_elapsed = asyncio.get_event_loop().time() - t0
-    if len(transcribed_text.strip()) <= 1:
-        log_call(stream_sid, f"[SYSTEM] Turn '{field}' produced no usable transcript (stt {stt_elapsed:.2f}s) -- leaving it unsaved.")
-        return
-
-    log_call(stream_sid, f"[RAW TRANSCRIPTION] (bg field={field}, stt {stt_elapsed:.2f}s): {transcribed_text}")
-    await database.add_call_turn(stream_sid, turn_index, field, question_text, transcribed_text)
-    await extract_and_save(stream_sid, field, transcribed_text)
-
-async def extract_and_save(stream_sid, field, transcribed_text):
-    """Runs LLM extraction + DB write off the conversation's critical path"""
-    extracted_data = await asyncio.to_thread(ai_engine.normalize_and_extract_data, field, transcribed_text)
-
-    db_payload = {}
-    if field == "name" and isinstance(extracted_data, dict):
-        db_payload = {"name_tamil": extracted_data.get("tamil"), "name_english": extracted_data.get("english")}
-        log_call(stream_sid, f" -> Mapped Name: {extracted_data.get('english')} ({extracted_data.get('tamil')})")
-    elif field == "hours" and isinstance(extracted_data, dict):
-        db_payload = {"hours_taught": extracted_data.get("hours")}
-        log_call(stream_sid, f" -> Mapped Weekly Hours: {extracted_data.get('hours')}")
-    elif field == "students" and isinstance(extracted_data, dict):
-        db_payload = {"students_count": extracted_data.get("students")}
-        log_call(stream_sid, f" -> Mapped Students Count: {extracted_data.get('students')}")
-    elif field == "story" and extracted_data is not None:
-        db_payload = {"impact_story": extracted_data}
-        log_call(stream_sid, f" -> Mapped English Impact Narrative Translation.")
-
-    if not db_payload:
-        # Extraction failed even after ai_engine's retry; the raw transcript is
-        # still preserved in call_turns, but the structured field is lost.
-        log_call(stream_sid, f"[DATA LOSS] Structured extraction for field '{field}' failed -- transcript kept in call_turns only: {transcribed_text}")
-
-    await database.save_teacher_data(stream_sid, db_payload)
-
-async def stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes):
+async def stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes, *, opening=False):
     if not raw_pcm_bytes or not stream_sid:
         return
 
@@ -177,6 +163,8 @@ async def stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes):
         }
         try:
             await websocket.send_text(json.dumps(media_packet))
+            if opening and i == 0:
+                log_call(stream_sid, "[OPENING] First greeting media frame sent")
             await asyncio.sleep(0.02)
         except Exception:
             break
@@ -189,7 +177,7 @@ async def speak_to_phone(websocket, stream_sid, text_prompt, scripted=False):
         raw_pcm_bytes = await asyncio.to_thread(ai_engine.text_to_speech, text_prompt, SARVAM_LANG_CODE)
     synth_elapsed = asyncio.get_event_loop().time() - t0
     audio_seconds = len(raw_pcm_bytes) / PCM_BYTES_PER_SECOND if raw_pcm_bytes else 0
-    log_call(stream_sid, f"[BOT TTS] Outbound Speech (synth {synth_elapsed:.2f}s, audio {audio_seconds:.1f}s): {text_prompt}")
+    log_call(stream_sid, f"[BOT TTS] Outbound Speech (synth {synth_elapsed:.2f}s, audio {audio_seconds:.1f}s)")
     await stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes)
 
 def open_listening_window(stream_sid, state):
@@ -206,31 +194,102 @@ def open_listening_window(stream_sid, state):
     state["user_started_speaking"] = False
     state["last_activity_time"] = asyncio.get_event_loop().time()
 
-async def advance_to_next_topic(websocket, stream_sid, state, play_filler=True):
-    """Moves past the current topic: resets per-topic follow-up state, then speaks
-    the next question or, if this was the last topic, the closing message and waits
-    for pending background tasks. Returns True when the call is complete, False when
-    it should keep listening. Assumes the caller already queued any DB/extraction
-    work for the topic just finished."""
+async def ask(websocket, stream_sid, state, text, scripted=False):
+    await speak_to_phone(websocket, stream_sid, text, scripted=scripted)
+    open_listening_window(stream_sid, state)
+
+
+def readback_values(state):
+    return {field: state["answers"].get(field) for field in ai_engine.NUMBER_FIELDS}
+
+
+def numbers_recap(state):
+    """The numbers alone, spoken when the summarizer is unavailable."""
+    values = {
+        field: value if value is not None else _lang["unknown"]
+        for field, value in readback_values(state).items()
+    }
+    return _lang["readback"].format(**values)
+
+
+async def ask_confirmation(websocket, stream_sid, state):
+    """Play the summary of the whole call, then wait for one yes or no."""
+    await speak_to_phone(websocket, stream_sid, HOLDING_TEXT, scripted=True)
+    summary = await wait_for_judge(
+        websocket, stream_sid, ai_engine.summarize_call,
+        state["call_transcript"], readback_values(state), SARVAM_LANG_CODE,
+    )
+    if summary:
+        recap = summary["say"]
+        await database.add_staff_note(stream_sid, f"Call summary: {summary['staff_summary']}", urgent=False)
+    else:
+        recap = numbers_recap(state)
+    state["recap"] = recap
+    await ask(websocket, stream_sid, state, f"{recap}. {_lang['confirm']}")
+
+
+async def advance_to_next_topic(websocket, stream_sid, state):
+    # Raw speech stays in memory for this call only, so the summarizer can read
+    # every topic; it is never saved.
+    state["call_transcript"][QUESTIONS[state["current_q_index"]]["field"]] = " ".join(state["topic_transcripts"])
     state["current_q_index"] += 1
     state["followup_count"] = 0
-    state["topic_transcripts"] = []
-    log_call(stream_sid, "[SYSTEM] Topic resolved -- advancing.")
-
-    if play_filler:
-        await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
-
+    state["topic_transcripts"].clear()
     if state["current_q_index"] < len(QUESTIONS):
-        next_text = QUESTIONS[state["current_q_index"]]["text"]
-        state["last_spoken_text"] = next_text
-        await speak_to_phone(websocket, stream_sid, next_text, scripted=True)
-        open_listening_window(stream_sid, state)
-        return False
+        await ask(websocket, stream_sid, state, QUESTIONS[state["current_q_index"]]["text"], scripted=True)
+    else:
+        await ask_confirmation(websocket, stream_sid, state)
 
+
+async def save_answers(stream_sid, state, extracted):
+    if not extracted:
+        return
+    answers = state["answers"] | extracted
+    db_fields = {"children_per_class": "students_count", "highlight": "impact_story"}
+    payload = {db_fields.get(field, field): value for field, value in extracted.items()}
+    if "classes" in answers and "minutes_per_class" in answers:
+        payload["hours_taught"] = answers["classes"] * answers["minutes_per_class"] / 60
+    await database.save_teacher_data(stream_sid, payload)
+    state["answers"] = answers
+
+
+async def wait_for_judge(websocket, stream_sid, judge, *args):
+    task = asyncio.create_task(asyncio.to_thread(judge, *args))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=PATIENCE_AFTER_SECONDS)
+        if not done:
+            await stream_pcm_to_phone(websocket, stream_sid, await get_scripted_pcm(PATIENCE_TEXT))
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+
+
+async def close_completed_call(websocket, stream_sid, state):
     await speak_to_phone(websocket, stream_sid, CLOSING_TEXT, scripted=True)
+    state["call_status"] = "completed"
     await asyncio.sleep(2.0)
-    await asyncio.gather(*state["pending_bg_tasks"], return_exceptions=True)
-    return True
+    await websocket.close()
+
+
+async def process_confirmation(websocket, stream_sid, state, transcript):
+    """One reply to the recap ends the call: a yes, or a note for staff."""
+    result = await wait_for_judge(
+        websocket, stream_sid, ai_engine.judge_confirmation, transcript, state["recap"],
+    )
+    if result["urgent"]:
+        await record_urgent(websocket, stream_sid, result["staff_note"])
+    if not result["confirmed"]:
+        note = result["staff_note"] or "Caller did not confirm the summary."
+        await database.add_staff_note(stream_sid, f"Caller reply to the summary: {note}", urgent=False, needs_review=True)
+        await speak_to_phone(websocket, stream_sid, _lang["review"], scripted=True)
+    await close_completed_call(websocket, stream_sid, state)
+
+
+async def record_urgent(websocket, stream_sid, staff_note):
+    await database.add_staff_note(stream_sid, staff_note or "Caller reported a safety concern.", urgent=True)
+    await speak_to_phone(websocket, stream_sid, _lang["urgent"], scripted=True)
+
 
 async def call_timeout_monitor(websocket, stream_sid):
     """Ensures lines hang up automatically if a caller drops or stays silent for too long"""
@@ -266,7 +325,7 @@ async def speak_opening(websocket, stream_sid, state):
     """Speaks the greeting as a task so the main loop can start reading (and
     discarding) frames immediately."""
     try:
-        await speak_to_phone(websocket, stream_sid, QUESTIONS[0]["text"], scripted=True)
+        await stream_pcm_to_phone(websocket, stream_sid, OPENING_PCM, opening=True)
         open_listening_window(stream_sid, state)
     except asyncio.CancelledError:
         raise
@@ -274,109 +333,87 @@ async def speak_opening(websocket, stream_sid, state):
         log_call(stream_sid, f"[SYSTEM ERROR] Opening speech failed: {e!r} -- opening listening window anyway.")
         open_listening_window(stream_sid, state)
 
-async def process_turn(websocket, stream_sid, state, audio_snapshot):
-    """One conversational turn, run as a task so the main receive loop keeps
-    reading (and discarding) frames while the bot thinks and speaks. The socket
-    must never go unread: Exotel fails voicebot sessions whose server stops
-    responding for ~10s, and every observed mid-call death happened while the
-    old inline design left the transport unread during a judge wait."""
+async def register_call(stream_sid):
+    started = asyncio.get_running_loop().time()
     try:
-        current_q_index = state["current_q_index"]
-        current_field = QUESTIONS[current_q_index]["field"]
-        current_question_text = QUESTIONS[current_q_index]["text"]
+        await database.create_call(stream_sid)
+    except Exception as e:
+        log_call(stream_sid, f"[DATABASE] Call registration failed: {type(e).__name__}")
+        return False
+    elapsed = asyncio.get_running_loop().time() - started
+    log_call(stream_sid, f"[DATABASE] Call registered in {elapsed:.2f}s")
+    return True
 
-        if current_field not in FOLLOWUP_ELIGIBLE_FIELDS:
-            # Transcription, turn logging, and extraction all run in the
-            # background -- the next question doesn't depend on any of it,
-            # so it no longer has to wait on a Sarvam round trip to be spoken.
-            bg_task = asyncio.create_task(
-                transcribe_and_save(stream_sid, current_q_index, current_field, current_question_text, audio_snapshot)
-            )
-            state["pending_bg_tasks"].append(bg_task)
-            call_complete = await advance_to_next_topic(websocket, stream_sid, state)
-        else:
-            # Follow-up-eligible field: STT is awaited (not backgrounded),
-            # since this turn genuinely needs the transcript to decide
-            # what to say next.
-            t0 = asyncio.get_event_loop().time()
-            transcribed_text = await asyncio.to_thread(ai_engine.speech_to_text, audio_snapshot, SARVAM_LANG_CODE)
-            stt_elapsed = asyncio.get_event_loop().time() - t0
 
-            if len(transcribed_text.strip()) <= 1:
-                # Noise, not even a vague answer -- re-listen without
-                # counting it as a follow-up or losing topic progress.
-                log_call(stream_sid, f"[SYSTEM] Unusable transcript for '{current_field}' (stt {stt_elapsed:.2f}s, got {transcribed_text!r}) -- re-listening silently.")
-                open_listening_window(stream_sid, state)
-                call_complete = False
-            else:
-                log_call(stream_sid, f"[RAW TRANSCRIPTION] (stt {stt_elapsed:.2f}s): {transcribed_text}")
-                # Acknowledge NOW, before the judge round trip -- that
-                # wait is the longest silence in the call, and a filler
-                # played after it covers none of the dead air.
-                await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
-                state["topic_transcripts"].append(transcribed_text)
-                try:
-                    await database.add_call_turn(
-                        stream_sid, current_q_index, current_field, state["last_spoken_text"], transcribed_text
-                    )
-                except Exception as e:
-                    # A transient DB failure here should cost this one turn's
-                    # raw-transcript logging, not the whole call -- mirrors how
-                    # ai_engine's own calls fail safe rather than propagating.
-                    print(f"[SYSTEM ERROR] Failed to log call turn for field '{current_field}': {e}")
+async def process_turn(websocket, stream_sid, state, audio_snapshot):
+    """Handle a turn while the socket loop continues reading Exotel frames."""
+    try:
+        transcript = (await asyncio.to_thread(
+            ai_engine.speech_to_text, audio_snapshot, SARVAM_LANG_CODE,
+        )).strip()
+        if not transcript or (len(transcript) == 1 and not transcript.isdecimal()):
+            open_listening_window(stream_sid, state)
+            return
 
-                combined_transcript = " ".join(state["topic_transcripts"])
-                log_call(stream_sid, f"[JUDGE] starting for field={current_field} fu={state['followup_count']}")
-                t0 = asyncio.get_event_loop().time()
-                judge_task = asyncio.create_task(asyncio.to_thread(
-                    ai_engine.judge_answer, current_field, combined_transcript,
-                    state["followup_count"], SARVAM_LANG_CODE,
-                ))
-                try:
-                    judgment = await asyncio.wait_for(asyncio.shield(judge_task), timeout=PATIENCE_AFTER_SECONDS)
-                except asyncio.TimeoutError:
-                    log_call(stream_sid, f"[SYSTEM] Judge slow (>{PATIENCE_AFTER_SECONDS:.0f}s) -- playing patience line to keep the line alive.")
-                    await stream_pcm_to_phone(websocket, stream_sid, await get_scripted_pcm(PATIENCE_TEXT))
-                    judgment = await judge_task
-                log_call(stream_sid, f"[JUDGE] field={current_field} took {asyncio.get_event_loop().time() - t0:.2f}s, transcript={combined_transcript!r}, verdict={judgment!r}")
+        # Registration may still be running when the caller gives an answer.
+        # Shield it so disconnect cleanup can finish the same database record.
+        if not await asyncio.shield(state["registration_task"]):
+            raise RuntimeError("Call registration failed")
 
-                if (
-                    judgment
-                    and judgment.get("needs_followup")
-                    and judgment.get("followup_text")
-                    and state["followup_count"] < MAX_FOLLOWUPS
-                ):
-                    followup_text = judgment["followup_text"]
-                    state["followup_count"] += 1
-                    state["last_spoken_text"] = followup_text
-                    await speak_to_phone(websocket, stream_sid, followup_text)
-                    open_listening_window(stream_sid, state)
-                    call_complete = False
-                else:
-                    # Topic resolved -- either the answer was good enough,
-                    # judge_answer failed open, or the follow-up cap was hit.
-                    # The filler already played before STT/judge, so skip it.
-                    state["pending_bg_tasks"].append(
-                        asyncio.create_task(extract_and_save(stream_sid, current_field, combined_transcript))
-                    )
-                    call_complete = await advance_to_next_topic(websocket, stream_sid, state, play_filler=False)
+        index = state["current_q_index"]
+        if index == len(QUESTIONS):
+            await process_confirmation(websocket, stream_sid, state, transcript)
+            return
 
-        if call_complete:
-            state["call_status"] = "completed"
-            log_call(stream_sid, "[SYSTEM] Session completed successfully. Hanging up.")
-            await websocket.close()
+        await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
+        question = QUESTIONS[index]
+        # Keep raw speech in the session only. Persist extracted values and
+        # name-free staff summaries instead of copying caller text to storage.
+        state["topic_transcripts"].append(transcript)
+        judgment = await wait_for_judge(
+            websocket, stream_sid, ai_engine.judge_answer, question["field"],
+            " ".join(state["topic_transcripts"]), state["followup_count"], SARVAM_LANG_CODE,
+        )
+        if judgment:
+            action = judgment["action"]
+            if action in ("accept", "clarify", "skip"):
+                await save_answers(stream_sid, state, judgment["extracted"])
+            if action == "urgent":
+                await record_urgent(websocket, stream_sid, judgment["staff_note"])
+            elif action == "off_topic":
+                await database.add_staff_note(
+                    stream_sid, judgment["staff_note"] or "Caller raised a topic outside the survey.", urgent=False,
+                )
+                await speak_to_phone(websocket, stream_sid, _lang["off_topic"], scripted=True)
+                # Return to the current question without adding unrelated speech
+                # to the transcript used to extract the weekly answer.
+                state["topic_transcripts"].pop()
+                await ask(websocket, stream_sid, state, state["topic_question"], scripted=state["followup_count"] == 0)
+                return
+            elif action == "clarify" and state["followup_count"] < MAX_FOLLOWUPS and judgment["say"]:
+                state["followup_count"] += 1
+                state["topic_question"] = judgment["say"]
+                await ask(websocket, stream_sid, state, judgment["say"])
+                return
+
+        if index + 1 < len(QUESTIONS):
+            state["topic_question"] = QUESTIONS[index + 1]["text"]
+        await advance_to_next_topic(websocket, stream_sid, state)
     except asyncio.CancelledError:
         raise
     except Exception as e:
-        log_call(stream_sid, f"[SYSTEM ERROR] Turn processing failed: {e!r} -- re-opening listening window.")
+        log_call(stream_sid, f"[SYSTEM ERROR] Turn processing failed: {type(e).__name__}")
         open_listening_window(stream_sid, state)
+
 
 @app.websocket("/ws")
 async def exotel_voice_handler(websocket: fastapi.WebSocket):
     await websocket.accept()
-    print("\n[SYSTEM] Call line handshaked from Exotel!")
+    accepted_at = asyncio.get_running_loop().time()
+    print(f"[OPENING] WebSocket accepted; worker age {monotonic() - WORKER_STARTED:.3f}s")
     stream_sid = None
     call_status = "disconnected"  # default if the loop exits without an explicit outcome
+    registration_task = None
 
     try:
         while True:
@@ -384,9 +421,10 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
             packet = json.loads(message)
             event_type = packet.get("event")
 
-            if event_type == "start":
+            if event_type == "start" and stream_sid is None:
+                start_received = asyncio.get_running_loop().time()
                 stream_sid = packet.get("stream_sid") or packet.get("start", {}).get("streamSid")
-                print(f"[SYSTEM] Channel Active. Verified ID: {stream_sid}")
+                print(f"[OPENING] Start received {start_received - accepted_at:.3f}s after acceptance")
 
                 # Initialize state metrics for this specific tracking window.
                 # is_processing_api starts True: the bot holds the floor until
@@ -399,12 +437,14 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "is_processing_api": True,
                     "last_activity_time": asyncio.get_event_loop().time(),
                     "monitor_task": asyncio.create_task(call_timeout_monitor(websocket, stream_sid)),
-                    "pending_bg_tasks": [],
                     "followup_count": 0,
                     "topic_transcripts": [],
-                    "last_spoken_text": QUESTIONS[0]["text"],
+                    "topic_question": QUESTIONS[0]["text"],
+                    "answers": {},
+                    "call_transcript": {},
+                    "recap": "",
                     "seq": 0,
-                    "call_start_time": asyncio.get_event_loop().time(),
+                    "call_start_time": start_received,
                     # When the bot last took the floor -- start of call, or the
                     # phrase break that began a processing turn.
                     "floor_held_since": asyncio.get_event_loop().time(),
@@ -414,17 +454,11 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                 }
                 state = session_states[stream_sid]
 
-                t0 = asyncio.get_event_loop().time()
-                await database.create_call(stream_sid)
-                log_call(stream_sid, f"[SYSTEM] create_call took {asyncio.get_event_loop().time() - t0:.2f}s")
-
-                # Warm every scripted line's TTS cache in the background (no-op
-                # when the lifespan warm already ran) -- doesn't block the opening.
-                asyncio.create_task(warm_scripted_cache())
-
-                # Speak the opening as a task so this loop starts reading frames
-                # immediately -- the socket must never go unread.
+                # Schedule audio first. The receive loop must remain free to
+                # discard talk-over while registration runs independently.
                 state["turn_task"] = asyncio.create_task(speak_opening(websocket, stream_sid, state))
+                registration_task = asyncio.create_task(register_call(stream_sid))
+                state["registration_task"] = registration_task
 
             elif event_type == "media" and stream_sid in session_states:
                 state = session_states[stream_sid]
@@ -485,9 +519,11 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
             turn_task = state.get("turn_task")
             if turn_task and not turn_task.done():
                 turn_task.cancel()
-            del session_states[stream_sid]
-        if stream_sid:
-            await database.finish_call(stream_sid, call_status)
+            try:
+                if await registration_task:
+                    await database.finish_call(stream_sid, call_status)
+            finally:
+                del session_states[stream_sid]
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=5001)
