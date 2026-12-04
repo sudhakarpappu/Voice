@@ -14,6 +14,7 @@ import uvicorn
 import ai_engine
 import audio_utils
 import database
+import live_bridge
 
 
 @asynccontextmanager
@@ -27,6 +28,8 @@ async def lifespan(app: fastapi.FastAPI):
 
 
 app = fastapi.FastAPI(lifespan=lifespan)
+# Free-flowing GPT-Live and Gemini Live test calls; separate from /ws.
+app.include_router(live_bridge.router)
 
 # Each entry holds everything that's language-specific: the survey questions
 # (natural spoken register, not formal/literary), the filler acknowledgement,

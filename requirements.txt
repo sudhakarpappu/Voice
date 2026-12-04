@@ -6,3 +6,4 @@ openrouter==1.1.24
 pydub==0.25.1
 openai==2.46.0
 asyncpg==0.30.0
+websockets==17.4
