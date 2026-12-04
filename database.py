@@ -49,7 +49,8 @@ async def init_db():
         await conn.execute('''
             ALTER TABLE calls
                 ADD COLUMN IF NOT EXISTS staff_note TEXT,
-                ADD COLUMN IF NOT EXISTS urgent BOOLEAN NOT NULL DEFAULT FALSE
+                ADD COLUMN IF NOT EXISTS urgent BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN IF NOT EXISTS needs_review BOOLEAN NOT NULL DEFAULT FALSE
         ''')
         await conn.execute('''
             ALTER TABLE feedback
@@ -98,14 +99,14 @@ async def create_call(stream_sid):
             stream_sid,
         )
 
-async def add_staff_note(stream_sid, note, *, urgent):
-    """Append a name-free staff summary and retain any earlier urgent flag."""
+async def add_staff_note(stream_sid, note, *, urgent, needs_review=False):
+    """Append a name-free staff summary and retain any earlier urgent or review flag."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE calls SET staff_note = concat_ws(E'\\n', staff_note, $2::text), "
-            "urgent = urgent OR $3 WHERE stream_sid = $1",
-            stream_sid, note, urgent,
+            "urgent = urgent OR $3, needs_review = needs_review OR $4 WHERE stream_sid = $1",
+            stream_sid, note, urgent, needs_review,
         )
 
 

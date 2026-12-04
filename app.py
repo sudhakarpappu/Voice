@@ -32,22 +32,17 @@ app = fastapi.FastAPI(lifespan=lifespan)
 # (natural spoken register, not formal/literary), the filler acknowledgement,
 # the closing line, and the Sarvam BCP-47 code used for both STT and TTS.
 LANGUAGES = {
-    # NEEDS REVIEW: Kannada script, read-back, fallback and thank-you lines.
+    # NEEDS REVIEW: Kannada script, holding, read-back, review and thank-you lines.
     "kn": {
         "sarvam_code": "kn-IN",
         "filler_text": "ಧನ್ಯವಾದ...",
         "patience_text": "ಒಂದು ಕ್ಷಣ ಇರಿ...",
         "closing_text": "ಮಾತಾಡಿದ್ದಕ್ಕೆ ತುಂಬಾ ಧನ್ಯವಾದ. ನಮಸ್ಕಾರ!",
+        "holding": "ಒಂದು ನಿಮಿಷ, ನೀವು ಹೇಳಿದ್ದರ ಚಿಕ್ಕ ಸಾರಾಂಶ ತಯಾರು ಮಾಡ್ತಿದ್ದೇನೆ.",
         "readback": "ಈ ವಾರ {classes} ಕ್ಲಾಸ್, ಒಂದಕ್ಕೆ ಸುಮಾರು {minutes_per_class} ನಿಮಿಷ, ಸುಮಾರು {children_per_class} ಮಕ್ಕಳು",
         "confirm": "ಸರಿನಾ?",
-        "no_highlight": "ವಿಶೇಷವಾಗಿ ಏನೂ ಆಗಿಲ್ಲ",
         "unknown": "ಗೊತ್ತಿಲ್ಲ",
-        "which_number": "ಯಾವ ನಂಬರ್ ಸರಿಯಿಲ್ಲ?",
-        "corrections": {
-            "classes": "ಎಷ್ಟು ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ?",
-            "minutes_per_class": "ಒಂದು ಕ್ಲಾಸ್ ಸುಮಾರು ಎಷ್ಟು ನಿಮಿಷ ಇತ್ತು?",
-            "children_per_class": "ಒಂದು ಕ್ಲಾಸ್‌ಗೆ ಸುಮಾರು ಎಷ್ಟು ಮಕ್ಕಳು ಬಂದ್ರು?",
-        },
+        "review": "ಧನ್ಯವಾದ. ನಮ್ಮ ಟೀಮ್ ಇದನ್ನ ಚೆಕ್ ಮಾಡ್ತಾರೆ.",
         "off_topic": "ಧನ್ಯವಾದ, ಅರ್ಥ ಆಯ್ತು.",
         "urgent": "ನಮ್ಮ ಟೀಮ್‌ನಿಂದ ಯಾರಾದ್ರೂ ನಿಮಗೆ ಕಾಲ್ ಮಾಡ್ತಾರೆ.",
         "questions": [
@@ -62,16 +57,11 @@ LANGUAGES = {
         "filler_text": "நன்றி...",
         "patience_text": "ஒரு செகண்ட் இருங்க...",
         "closing_text": "பேசினதுக்கு ரொம்ப நன்றி. வணக்கம்!",
+        "holding": "ஒரு நிமிஷம், நீங்க சொன்னதோட சின்ன சுருக்கம் தயார் பண்றேன்.",
         "readback": "இந்த வாரம் {classes} கிளாஸ், ஒரு கிளாஸுக்கு கிட்டத்தட்ட {minutes_per_class} நிமிஷம், {children_per_class} குழந்தைங்க",
         "confirm": "சரியா?",
-        "no_highlight": "ஸ்பெஷலா எதுவும் நடக்கல",
         "unknown": "தெரியல",
-        "which_number": "எந்த நம்பர் சரியில்ல?",
-        "corrections": {
-            "classes": "எத்தனை கிளாஸ் எடுத்தீங்க?",
-            "minutes_per_class": "ஒரு கிளாஸ் கிட்டத்தட்ட எத்தனை நிமிஷம்?",
-            "children_per_class": "ஒரு கிளாஸுக்கு கிட்டத்தட்ட எத்தனை குழந்தைங்க வந்தாங்க?",
-        },
+        "review": "நன்றி. நம்ம டீம் இதை செக் பண்ணுவாங்க.",
         "off_topic": "நன்றிங்க, புரியுது.",
         "urgent": "நம்ம டீம்ல இருந்து உங்களுக்கு போன் பண்ணுவாங்க.",
         "questions": [
@@ -91,6 +81,7 @@ QUESTIONS = _lang["questions"]
 FILLER_TEXT = _lang["filler_text"]
 PATIENCE_TEXT = _lang["patience_text"]
 CLOSING_TEXT = _lang["closing_text"]
+HOLDING_TEXT = _lang["holding"]
 SARVAM_LANG_CODE = _lang["sarvam_code"]
 
 # The first question is bundled as 8 kHz, signed 16-bit mono PCM so that
@@ -137,7 +128,7 @@ async def get_filler_pcm():
 
 async def warm_scripted_cache():
     """Pre-synthesize frequently used fixed lines after startup."""
-    for text in [FILLER_TEXT, PATIENCE_TEXT, *(q["text"] for q in QUESTIONS[1:]), CLOSING_TEXT]:
+    for text in [FILLER_TEXT, PATIENCE_TEXT, HOLDING_TEXT, *(q["text"] for q in QUESTIONS[1:]), CLOSING_TEXT]:
         await get_scripted_pcm(text)
 
 def log_call(stream_sid, msg):
@@ -151,7 +142,7 @@ def log_call(stream_sid, msg):
     state["seq"] += 1
     elapsed = asyncio.get_event_loop().time() - state["call_start_time"]
     q = state["current_q_index"]
-    field = QUESTIONS[q]["field"] if q < len(QUESTIONS) else "readback"
+    field = QUESTIONS[q]["field"] if q < len(QUESTIONS) else "confirm"
     print(f"[SEQ {state['seq']:03d} +{elapsed:6.2f}s sid={str(stream_sid)[-6:]} q={q}:{field} fu={state['followup_count']}] {msg}")
 
 async def stream_pcm_to_phone(websocket, stream_sid, raw_pcm_bytes, *, opening=False):
@@ -212,36 +203,42 @@ def readback_values(state):
     return {field: state["answers"].get(field) for field in ai_engine.NUMBER_FIELDS}
 
 
-async def ask_readback(websocket, stream_sid, state):
+def numbers_recap(state):
+    """The numbers alone, spoken when the summarizer is unavailable."""
     values = {
         field: value if value is not None else _lang["unknown"]
         for field, value in readback_values(state).items()
     }
-    numbers = _lang["readback"].format(**values)
-    details = state["readback_details"]
-    await ask(websocket, stream_sid, state, " ".join(filter(None, (f"{numbers}.", details, _lang["confirm"]))))
+    return _lang["readback"].format(**values)
+
+
+async def ask_confirmation(websocket, stream_sid, state):
+    """Play the summary of the whole call, then wait for one yes or no."""
+    await speak_to_phone(websocket, stream_sid, HOLDING_TEXT, scripted=True)
+    summary = await wait_for_judge(
+        websocket, stream_sid, ai_engine.summarize_call,
+        state["call_transcript"], readback_values(state), SARVAM_LANG_CODE,
+    )
+    if summary:
+        recap = summary["say"]
+        await database.add_staff_note(stream_sid, f"Call summary: {summary['staff_summary']}", urgent=False)
+    else:
+        recap = numbers_recap(state)
+    state["recap"] = recap
+    await ask(websocket, stream_sid, state, f"{recap}. {_lang['confirm']}")
 
 
 async def advance_to_next_topic(websocket, stream_sid, state):
+    # Raw speech stays in memory for this call only, so the summarizer can read
+    # every topic; it is never saved.
+    state["call_transcript"][QUESTIONS[state["current_q_index"]]["field"]] = " ".join(state["topic_transcripts"])
     state["current_q_index"] += 1
     state["followup_count"] = 0
     state["topic_transcripts"].clear()
     if state["current_q_index"] < len(QUESTIONS):
         await ask(websocket, stream_sid, state, QUESTIONS[state["current_q_index"]]["text"], scripted=True)
     else:
-        answers = state["answers"]
-        taught = answers.get("taught")
-        highlight = answers.get("highlight")
-        no_highlight = state["highlight_answered"] and not highlight
-        details = ""
-        if taught or highlight:
-            details = await wait_for_judge(
-                websocket, stream_sid, ai_engine.summarize_details, taught, highlight, SARVAM_LANG_CODE,
-            )
-        if no_highlight:
-            details = ", ".join(filter(None, (details, _lang["no_highlight"])))
-        state["readback_details"] = f"{details}." if details else ""
-        await ask_readback(websocket, stream_sid, state)
+        await ask_confirmation(websocket, stream_sid, state)
 
 
 async def save_answers(stream_sid, state, extracted):
@@ -275,42 +272,18 @@ async def close_completed_call(websocket, stream_sid, state):
     await websocket.close()
 
 
-async def process_readback(websocket, stream_sid, state, transcript):
-    correction = state["correction_field"]
+async def process_confirmation(websocket, stream_sid, state, transcript):
+    """One reply to the recap ends the call: a yes, or a note for staff."""
     result = await wait_for_judge(
-        websocket, stream_sid, ai_engine.judge_readback, transcript, readback_values(state), correction,
+        websocket, stream_sid, ai_engine.judge_confirmation, transcript, state["recap"],
     )
     if result["urgent"]:
         await record_urgent(websocket, stream_sid, result["staff_note"])
-    elif result["confirmed"] and not state["correcting"]:
-        await close_completed_call(websocket, stream_sid, state)
-        return
-    elif result["other_wrong"] and not result["field"]:
-        # The caller disputes the spoken summary, not a number. Asking for a
-        # number cannot fix that, so leave a note for staff and end politely.
-        await database.add_staff_note(stream_sid, "Caller said the spoken summary was not right.", urgent=False)
-        await close_completed_call(websocket, stream_sid, state)
-        return
-    elif result["field"] and result["value"] is not None:
-        await save_answers(stream_sid, state, {result["field"]: result["value"]})
-    elif result["field"] and not correction:
-        state["correcting"] = True
-        state["correction_field"] = result["field"]
-        await ask(websocket, stream_sid, state, _lang["corrections"][result["field"]], scripted=True)
-        return
-    elif not state["correcting"]:
-        state["correcting"] = True
-        await ask(websocket, stream_sid, state, _lang["which_number"], scripted=True)
-        return
-    else:
-        # Asked once already and still no number: do not loop on the read-back.
-        await database.add_staff_note(stream_sid, "Caller did not confirm the read-back and named no number.", urgent=False)
-        await close_completed_call(websocket, stream_sid, state)
-        return
-
-    state["correcting"] = False
-    state["correction_field"] = None
-    await ask_readback(websocket, stream_sid, state)
+    if not result["confirmed"]:
+        note = result["staff_note"] or "Caller did not confirm the summary."
+        await database.add_staff_note(stream_sid, f"Caller reply to the summary: {note}", urgent=False, needs_review=True)
+        await speak_to_phone(websocket, stream_sid, _lang["review"], scripted=True)
+    await close_completed_call(websocket, stream_sid, state)
 
 
 async def record_urgent(websocket, stream_sid, staff_note):
@@ -389,7 +362,7 @@ async def process_turn(websocket, stream_sid, state, audio_snapshot):
 
         index = state["current_q_index"]
         if index == len(QUESTIONS):
-            await process_readback(websocket, stream_sid, state, transcript)
+            await process_confirmation(websocket, stream_sid, state, transcript)
             return
 
         await stream_pcm_to_phone(websocket, stream_sid, await get_filler_pcm())
@@ -403,8 +376,6 @@ async def process_turn(websocket, stream_sid, state, audio_snapshot):
         )
         if judgment:
             action = judgment["action"]
-            if action == "accept" and question["field"] == "highlight":
-                state["highlight_answered"] = True
             if action in ("accept", "clarify", "skip"):
                 await save_answers(stream_sid, state, judgment["extracted"])
             if action == "urgent":
@@ -470,10 +441,8 @@ async def exotel_voice_handler(websocket: fastapi.WebSocket):
                     "topic_transcripts": [],
                     "topic_question": QUESTIONS[0]["text"],
                     "answers": {},
-                    "highlight_answered": False,
-                    "readback_details": "",
-                    "correcting": False,
-                    "correction_field": None,
+                    "call_transcript": {},
+                    "recap": "",
                     "seq": 0,
                     "call_start_time": start_received,
                     # When the bot last took the floor -- start of call, or the

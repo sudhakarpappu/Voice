@@ -32,8 +32,8 @@ async def fake_create_call(stream_sid):
     call_log.append(("db_create_call", stream_sid))
 
 
-async def fake_add_staff_note(stream_sid, note, *, urgent):
-    call_log.append(("staff_note", note, urgent))
+async def fake_add_staff_note(stream_sid, note, *, urgent, needs_review=False):
+    call_log.append(("staff_note", note, urgent, needs_review))
 
 
 async def fake_save_teacher_data(stream_sid, data):
@@ -136,19 +136,22 @@ def verdict(action, say=None, note=None, **extracted):
     return {"action": action, "say": say, "staff_note": note, "extracted": extracted}
 
 
-def readback(*, confirmed=False, field=None, value=None, other_wrong=False):
-    return {"confirmed": confirmed, "other_wrong": other_wrong, "field": field, "value": value, "urgent": False, "staff_note": None}
+def summary(say="3 கிளாஸ், கூட்டல் சொல்லிக் கொடுத்தீங்க"):
+    return {"say": say, "staff_summary": "3 classes, 12 children each. Taught addition."}
 
 
-def test_weekly_survey_and_number_correction():
+def confirmation(*, confirmed=False, urgent=False, note=None):
+    return {"confirmed": confirmed, "urgent": urgent, "staff_note": note}
+
+
+def test_weekly_survey_and_summary_confirmation():
     from fastapi import WebSocketDisconnect
     import app
 
     call_log.clear()
     transcripts = {
         1: "3", 2: "30 நிமிடம்", 3: "12", 4: "Maya learned addition",
-        5: "இல்லை", 6: "இல்லை, வகுப்புகள்", 7: "4", 8: "ஆம்",
-        9: "WRONG-EARLY", 10: "",
+        5: "இல்லை", 6: "ஆம்", 9: "WRONG-EARLY", 10: "",
     }
     with patch("ai_engine.text_to_speech", fake_text_to_speech), \
          patch("ai_engine.speech_to_text", side_effect=make_fake_speech_to_text(transcripts)) as stt, \
@@ -159,11 +162,10 @@ def test_weekly_survey_and_number_correction():
              verdict("accept", taught="A child learned addition"),
              verdict("accept"),
          ]) as judge, \
-         patch("ai_engine.summarize_details", return_value="கூட்டல் சொல்லிக் கொடுத்தீங்க") as summarize, \
-         patch("ai_engine.judge_readback", side_effect=[
-             readback(field="classes"), readback(field="classes", value=4), readback(confirmed=True),
-         ]) as judge_readback, \
+         patch("ai_engine.summarize_call", return_value=summary()) as summarize, \
+         patch("ai_engine.judge_confirmation", return_value=confirmation(confirmed=True)) as confirm, \
          patch("database.create_call", fake_create_call), \
+         patch("database.add_staff_note", fake_add_staff_note), \
          patch("database.save_teacher_data", fake_save_teacher_data), \
          patch("database.finish_call", fake_finish_call), \
          patch("audio_utils.analyze_vad", fake_analyze_vad):
@@ -173,7 +175,8 @@ def test_weekly_survey_and_number_correction():
             drain_opening(ws)
             send_media_burst(ws, 10)  # Empty STT must reopen listening.
             time.sleep(0.15)
-            for marker, output in [(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (6, 1), (7, 1), (8, 1)]:
+            # The last answer is followed by a holding line and then the recap.
+            for marker, output in [(1, 2), (2, 2), (3, 2), (4, 2), (5, 3), (6, 1)]:
                 send_media_burst(ws, marker)
                 drain_chunks(ws, output)
             try:
@@ -183,20 +186,26 @@ def test_weekly_survey_and_number_correction():
             else:
                 raise AssertionError("Confirmed call should disconnect")
 
-    assert stt.call_count == 9
+    assert stt.call_count == 7
     assert judge.call_args_list[0].args[:3] == ("classes", "3", 0)
     assert judge.call_args_list[1].args[:3] == ("classes", "3 30 நிமிடம்", 1)
     assert judge.call_args_list[2].args[:3] == ("children", "12", 0)
-    assert judge_readback.call_args_list[1].args[2] == "classes"
     assert ("db_save_teacher_data", {"minutes_per_class": 30, "hours_taught": 1.5}) in call_log
-    assert ("db_save_teacher_data", {"classes": 4, "hours_taught": 2.0}) in call_log
     assert ("db_finish_call", "completed") in call_log
     spoken = [row[1] for row in call_log if row[0] == "tts"]
-    assert app._lang["corrections"]["classes"] in spoken
-    numbers = app._lang["readback"].format(classes=4, minutes_per_class=30, children_per_class=12)
-    assert f"{numbers}. கூட்டல் சொல்லிக் கொடுத்தீங்க, {app._lang['no_highlight']}. {app._lang['confirm']}" in spoken
-    summarize.assert_called_once_with("A child learned addition", None, app.SARVAM_LANG_CODE)
-    assert "Maya" not in str(call_log)
+    assert app.HOLDING_TEXT in spoken
+    assert spoken.index(app.HOLDING_TEXT) < spoken.index(f"{summary()['say']}. {app._lang['confirm']}")
+    assert spoken[-1] == app.CLOSING_TEXT
+    # The summarizer reads every topic of the call, not a cut of two fields.
+    transcript, numbers, language = summarize.call_args.args
+    assert transcript == {
+        "classes": "3 30 நிமிடம்", "children": "12", "taught": "Maya learned addition", "highlight": "இல்லை",
+    }
+    assert numbers == {"classes": 3, "minutes_per_class": 30, "children_per_class": 12}
+    assert language == app.SARVAM_LANG_CODE
+    assert confirm.call_args.args == ("ஆம்", summary()["say"])
+    assert ("staff_note", "Call summary: 3 classes, 12 children each. Taught addition.", False, False) in call_log
+    assert not any(row[0] == "staff_note" and row[3] for row in call_log)
 
 
 def test_off_topic_urgent_and_one_followup_limit():
@@ -228,28 +237,31 @@ def test_off_topic_urgent_and_one_followup_limit():
 
     assert judge.call_args_list[1].args[:3] == ("classes", "a few", 0)
     assert judge.call_args_list[2].args[:3] == ("classes", "a few not sure", 1)
-    assert ("staff_note", "Asked about pay", False) in call_log
-    assert ("staff_note", "A child may be at risk", True) in call_log
+    assert ("staff_note", "Asked about pay", False, False) in call_log
+    assert ("staff_note", "A child may be at risk", True, False) in call_log
     spoken = [row[1] for row in call_log if row[0] == "tts"]
     assert app._lang["urgent"] in spoken
     assert "Asked twice" not in spoken
     assert spoken[-1] == app.QUESTIONS[3]["text"]
 
 
-def run_readback_loop(readbacks, sid):
-    # Four answers, then one burst per read-back reply.
+summarizer_calls = []
+
+
+def run_confirmation(replies, sid, *, recap=summary(), highlight="A child read a whole story book alone", story="a long story about a boy", reply_speaks=2):
+    # Four answers, then one burst per reply to the recap.
     call_log.clear()
-    transcripts = {1: "3", 2: "30", 3: "12", 4: "art", 5: "no", 6: "different", 7: "not a number"}
+    transcripts = {1: "3, 30", 2: "12", 3: "art", 4: story, 5: "different", 6: "not a number"}
     with patch("ai_engine.text_to_speech", fake_text_to_speech), \
          patch("ai_engine.speech_to_text", side_effect=make_fake_speech_to_text(transcripts)), \
          patch("ai_engine.judge_answer", side_effect=[
              verdict("accept", classes=3, minutes_per_class=30),
              verdict("accept", children_per_class=12),
              verdict("accept", taught="Art"),
-             verdict("accept", highlight="A child read alone"),
+             verdict("accept", highlight=highlight),
          ]), \
-         patch("ai_engine.summarize_details", return_value="art"), \
-         patch("ai_engine.judge_readback", side_effect=readbacks), \
+         patch("ai_engine.summarize_call", return_value=recap) as summarize, \
+         patch("ai_engine.judge_confirmation", side_effect=replies), \
          patch("database.create_call", fake_create_call), \
          patch("database.add_staff_note", fake_add_staff_note), \
          patch("database.save_teacher_data", fake_save_teacher_data), \
@@ -258,30 +270,63 @@ def run_readback_loop(readbacks, sid):
         with make_client().websocket_connect("/ws") as ws:
             ws.send_json({"event": "start", "stream_sid": sid})
             drain_opening(ws)
-            outputs = [2, 2, 2, 2] + [1] * len(readbacks)
+            outputs = [2, 2, 2, 3] + [reply_speaks] * len(replies)
             for marker, output in enumerate(outputs, start=1):
                 send_media_burst(ws, marker)
                 drain_chunks(ws, output)
+    summarizer_calls.extend(summarize.call_args_list)
     return [row[1] for row in call_log if row[0] == "tts"]
 
 
-def test_readback_asks_for_a_number_only_once():
+def test_reply_that_is_not_yes_ends_the_call_without_asking_a_number():
     import app
 
-    spoken = run_readback_loop([readback(), readback()], "no-loop")
-    assert spoken.count(app._lang["which_number"]) == 1
-    assert spoken[-1] == app.CLOSING_TEXT
-    assert ("staff_note", "Caller did not confirm the read-back and named no number.", False) in call_log
+    # A story told again, or any doubt, must never lead to "which number".
+    spoken = run_confirmation([confirmation(note="Caller retold the story about a boy reading")], "no-loop")
+    assert spoken[-2:] == [app._lang["review"], app.CLOSING_TEXT]
+    assert spoken.count(f"{summary()['say']}. {app._lang['confirm']}") == 1
+    assert ("staff_note", "Caller reply to the summary: Caller retold the story about a boy reading", False, True) in call_log
     assert ("db_finish_call", "completed") in call_log
 
 
-def test_disputed_summary_ends_politely_without_number_question():
+def test_summarizer_failure_falls_back_to_the_numbers_and_still_ends():
     import app
 
-    spoken = run_readback_loop([{**readback(), "other_wrong": True}], "disputed")
-    assert app._lang["which_number"] not in spoken
+    spoken = run_confirmation([confirmation()], "no-summary", recap=None)
+    numbers = app._lang["readback"].format(classes=3, minutes_per_class=30, children_per_class=12)
+    assert f"{numbers}. {app._lang['confirm']}" in spoken
     assert spoken[-1] == app.CLOSING_TEXT
-    assert ("staff_note", "Caller said the spoken summary was not right.", False) in call_log
+    assert ("staff_note", "Caller reply to the summary: Caller did not confirm the summary.", False, True) in call_log
+
+
+def test_urgent_reply_to_the_summary_flags_the_call():
+    import app
+
+    spoken = run_confirmation([confirmation(urgent=True, note="A child may be at risk")], "urgent-reply", reply_speaks=3)
+    assert ("staff_note", "A child may be at risk", True, False) in call_log
+    assert app._lang["urgent"] in spoken
+    assert spoken[-1] == app.CLOSING_TEXT
+
+
+def test_story_highlight_reaches_the_summarizer_untouched():
+    import app
+
+    story = "a boy read a whole book alone, everyone clapped, his mother cried"
+    summarizer_calls.clear()
+    spoken = run_confirmation([confirmation(confirmed=True)], "story", story=story, reply_speaks=1)
+    transcript, numbers, _ = summarizer_calls[-1].args
+    assert transcript["highlight"] == story
+    assert numbers == {"classes": 3, "minutes_per_class": 30, "children_per_class": 12}
+    assert spoken[-1] == app.CLOSING_TEXT
+
+
+def test_never_asks_which_number():
+    import app
+    import ai_engine
+
+    for lines in app.LANGUAGES.values():
+        assert "which_number" not in lines and "corrections" not in lines
+    assert not hasattr(ai_engine, "judge_readback") and not hasattr(ai_engine, "summarize_details")
 
 
 def test_thank_you_replaces_okay_lines():
@@ -334,10 +379,13 @@ def test_timeout_monitor_tiers():
 
 if __name__ == "__main__":
     test_opening_media_does_not_wait_for_database()
-    test_weekly_survey_and_number_correction()
+    test_weekly_survey_and_summary_confirmation()
     test_off_topic_urgent_and_one_followup_limit()
-    test_readback_asks_for_a_number_only_once()
-    test_disputed_summary_ends_politely_without_number_question()
+    test_reply_that_is_not_yes_ends_the_call_without_asking_a_number()
+    test_summarizer_failure_falls_back_to_the_numbers_and_still_ends()
+    test_urgent_reply_to_the_summary_flags_the_call()
+    test_story_highlight_reaches_the_summarizer_untouched()
+    test_never_asks_which_number()
     test_thank_you_replaces_okay_lines()
     test_timeout_monitor_tiers()
     print("ALL TESTS PASSED")

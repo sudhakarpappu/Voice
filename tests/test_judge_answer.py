@@ -119,22 +119,37 @@ def test_invalid_json_retries_and_invalid_actions_fail_open():
         assert ai_engine.judge_answer("children", "12", 0, "ta-IN") is None
 
 
-def test_readback_can_only_correct_the_number_requested():
-    with patch.object(ai_engine, "_chat_json", return_value={
-        "field": "classes", "value": 4, "confirmed": False,
-    }):
-        result = ai_engine.judge_readback("4", {"minutes_per_class": 30}, "minutes_per_class")
-        assert result["field"] is None and result["value"] is None
-
-
-def test_summary_uses_both_saved_fields():
-    say = "கூட்டல் சொல்லிக் கொடுத்தீங்க, ஒரு குழந்தை தனியா கணக்கு போட்டுச்சு."
-    with patch.object(ai_engine, "_chat_json", return_value={"say": say}) as chat:
-        result = ai_engine.summarize_details("Addition", "A child solved a sum alone", "ta-IN")
-    assert result == say.rstrip(".")
+def test_summary_reads_every_topic_and_the_saved_numbers():
+    say = "3 கிளாஸ், 30 நிமிஷம், 12 குழந்தைங்க, கூட்டல் சொல்லிக் கொடுத்தீங்க"
+    answers = {"classes": "3 30", "taught": "Addition", "highlight": "a long story"}
+    numbers = {"classes": 3, "minutes_per_class": 30, "children_per_class": 12}
+    with patch.object(ai_engine, "_chat_json", return_value={"say": say, "staff_summary": "Three classes."}) as chat:
+        result = ai_engine.summarize_call(answers, numbers, "ta-IN")
+    assert result == {"say": say, "staff_summary": "Three classes."}
     prompt = chat.call_args.args[0]
-    assert "Addition" in prompt and "A child solved a sum alone" in prompt
-    assert "Tamil" in prompt and "Never repeat or invent anyone's name" in prompt
+    assert "a long story" in prompt and '"classes": 3' in prompt
+    assert "Tamil" in prompt and "Never include a name" in prompt and "Never retell a story" in prompt
+    assert "which" not in prompt.lower()
+
+
+def test_summary_rejects_a_recap_that_is_too_long_or_malformed():
+    long_say = " ".join(["சொல்லு"] * (ai_engine.MAX_RECAP_WORDS + 1))
+    for body in ({"say": long_say, "staff_summary": "x"}, {"say": "short", "staff_summary": None}, {"say": ""}):
+        with patch.object(ai_engine, "_chat_json", return_value=body):
+            assert ai_engine.summarize_call({}, {}, "ta-IN") is None
+    with patch.object(ai_engine, "_chat_json", side_effect=RuntimeError("down")):
+        assert ai_engine.summarize_call({}, {}, "kn-IN") is None
+
+
+def test_confirmation_is_a_yes_or_a_note_for_staff():
+    with patch.object(ai_engine, "_chat_json", return_value={"confirmed": True}) as chat:
+        assert ai_engine.judge_confirmation("ஆம்", "recap")["confirmed"] is True
+    assert "recap" in chat.call_args.args[0]
+    with patch.object(ai_engine, "_chat_json", return_value={"confirmed": False, "staff_note": " Retold the story "}):
+        result = ai_engine.judge_confirmation("the story was different", "recap")
+    assert result == {"confirmed": False, "urgent": False, "staff_note": "Retold the story"}
+    with patch.object(ai_engine, "_chat_json", side_effect=RuntimeError("down")):
+        assert ai_engine.judge_confirmation("yes", "recap")["confirmed"] is False
 
 
 def test_highlight_story_is_never_a_number_question():
@@ -153,29 +168,12 @@ def test_highlight_story_is_never_a_number_question():
     assert result["extracted"] == {"highlight": "A child read a story alone"}
 
 
-def test_summary_compresses_a_story_highlight():
-    say = "கூட்டல் சொல்லிக் கொடுத்தீங்க, ஒரு குழந்தை முதல் முறை படிச்சது"
-    with patch.object(ai_engine, "_chat_json", return_value={"say": say}) as chat:
-        assert ai_engine.summarize_details("Addition", "A child read alone for the first time", "ta-IN") == say
-    assert "never retell it" in chat.call_args.args[0] and "at most 5 words" in chat.call_args.args[0]
-    too_long = " ".join(["சொல்லு"] * 15)
-    with patch.object(ai_engine, "_chat_json", return_value={"say": too_long}):
-        assert ai_engine.summarize_details("Addition", "story", "ta-IN") == ""
-
-
-def test_readback_reports_a_disputed_summary():
-    with patch.object(ai_engine, "_chat_json", return_value={"confirmed": False, "other_wrong": True}):
-        result = ai_engine.judge_readback("the story was different", {"classes": 3})
-    assert result["other_wrong"] is True and result["field"] is None
-
-
 if __name__ == "__main__":
     test_sarvam_speech_requests_use_v4_models()
     test_new_judge_contract_and_model_pin()
     test_invalid_json_retries_and_invalid_actions_fail_open()
-    test_readback_can_only_correct_the_number_requested()
-    test_summary_uses_both_saved_fields()
+    test_summary_reads_every_topic_and_the_saved_numbers()
+    test_summary_rejects_a_recap_that_is_too_long_or_malformed()
+    test_confirmation_is_a_yes_or_a_note_for_staff()
     test_highlight_story_is_never_a_number_question()
-    test_summary_compresses_a_story_highlight()
-    test_readback_reports_a_disputed_summary()
     print("ALL TESTS PASSED")
