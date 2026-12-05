@@ -30,6 +30,7 @@ export default async function ReviewListPage() {
                 {call.urgent && <span className="rounded bg-red-600 px-2 py-0.5 text-xs text-white">urgent</span>}
               </div>
               <div className="mt-1 text-sm text-slate-600">
+                {call.callerLast4 && <>Caller ends {call.callerLast4} - </>}
                 Duration {formatDuration(call.durationSeconds)} - language not recorded
               </div>
               {call.summary && <p className="mt-2 text-sm">{call.summary}</p>}

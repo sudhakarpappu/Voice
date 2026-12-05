@@ -29,13 +29,14 @@ def b64(data):
 
 
 class GptLive:
-    """OpenAI GPT-Live over the primary WebSocket, with a Responses backend that
-    owns the tools (client delegation has no function-call event)."""
+    """OpenAI GPT-Live over the primary WebSocket. It has no tools: on a real
+    call it never delegated to a Responses backend, so the bridge tracks the
+    goals from the transcript instead (uses_tools False)."""
 
     name = "gpt"
+    uses_tools = False
     URL = "wss://api.openai.com/v1/live/sessions"
     MODEL = os.getenv("LIVE_GPT_MODEL", "gpt-live-1.1")
-    BACKEND_MODEL = os.getenv("LIVE_GPT_BACKEND_MODEL", "gpt-6-luna")
     # The only Indian voice in the GPT-Live voice table (Hindi); no Kannada or
     # Tamil voice is listed.
     VOICE = os.getenv("LIVE_GPT_VOICE", "nira")
@@ -43,33 +44,15 @@ class GptLive:
     def __init__(self, lang):
         self.lang = lang
         self.ws = None
+        self.facilitator = None  # set by the bridge before connect()
 
     def start_event(self):
-        tools = [
-            {"type": "function", "strict": True, **tool,
-             "parameters": {**tool["parameters"], "additionalProperties": False}}
-            for tool in live_prompts.TOOLS
-        ]
         return {
             "type": "session.start",
             "session": {
                 "model": self.MODEL,
-                "instructions": live_prompts.instructions(self.lang, self.name),
+                "instructions": live_prompts.instructions(self.lang, self.name, self.facilitator),
                 "audio": {"format": {"type": "audio/pcm", "rate": RATE}, "output": {"voice": self.VOICE}},
-                "delegation": {
-                    "type": "responses",
-                    # Wait as long as allowed before a spoken acknowledgement;
-                    # the bridge then cancels it, since note-taking is silent.
-                    "acknowledgement_delay_ms": 800,
-                    "responses": {
-                        "model": self.BACKEND_MODEL,
-                        "instructions": live_prompts.BACKEND_INSTRUCTIONS,
-                        "tools": tools,
-                        "tool_choice": "auto",
-                        "parallel_tool_calls": False,
-                        "reasoning": {"effort": "none"},
-                    },
-                },
             },
         }
 
@@ -90,12 +73,6 @@ class GptLive:
     async def add_note(self, text):
         await self._send({"type": "session.instructions.append", "delegation_id": None, "content": text})
 
-    async def tool_result(self, call, output):
-        await self._send({"type": "response.item.create", "item": {
-            "type": "function_call_output", "call_id": call["id"], "output": json.dumps(output),
-        }})
-        await self._send({"type": "response.create"})
-
     async def close(self):
         if self.ws is None:
             return
@@ -109,7 +86,8 @@ class GptLive:
         async for message in self.ws:
             raw = json.loads(message)
             if raw.get("type") == "session.delegation.created":
-                # Empty thinking cancels the pending spoken acknowledgement.
+                # Nothing is delegated to; empty thinking cancels the spoken
+                # acknowledgement if the model delegates anyway.
                 await self._send({"type": "session.thinking.append", "delegation_id": None, "content": ""})
             for event in self.parse(raw):
                 yield event
@@ -133,14 +111,6 @@ class GptLive:
         if kind == "error":
             error = raw.get("error", {})
             return [{"kind": "error", "message": f"{error.get('code')}: {error.get('message')}"}]
-        if kind == "response.event":
-            # Backend events arrive in an envelope; a finished function item
-            # is the only reliable carrier of call_id, name and arguments.
-            inner = raw.get("event", {})
-            item = inner.get("item") or {}
-            if inner.get("type") == "response.output_item.done" and item.get("type") == "function_call":
-                return [{"kind": "tool_call", "id": item["call_id"], "name": item["name"],
-                         "args": json.loads(item.get("arguments") or "{}")}]
         return []
 
 
@@ -158,6 +128,7 @@ class GeminiLive:
     output is 24 kHz and is resampled to 16 kHz here."""
 
     name = "gemini"
+    uses_tools = True
     URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     MODEL = os.getenv("LIVE_GEMINI_MODEL", "gemini-4-live")
     # Fixed, so the pre-generated opening (live_openings.py) matches the call.
@@ -167,13 +138,14 @@ class GeminiLive:
     def __init__(self, lang):
         self.lang = lang
         self.ws = None
+        self.facilitator = None  # set by the bridge before connect()
         self._resample_state = None
 
     def setup_event(self):
         return {"setup": {
             "model": f"models/{self.MODEL}",
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": self.speech_config()},
-            "systemInstruction": {"parts": [{"text": live_prompts.instructions(self.lang, self.name)}]},
+            "systemInstruction": {"parts": [{"text": live_prompts.instructions(self.lang, self.name, self.facilitator)}]},
             "tools": [{"functionDeclarations": [
                 # With NON_BLOCKING calls the model repeated its whole reply
                 # after the tool response in the synthetic replay; a blocking

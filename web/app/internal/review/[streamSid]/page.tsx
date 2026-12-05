@@ -40,6 +40,7 @@ export default async function ReviewDetailPage({ params }: { params: Promise<{ s
       <h1 className="mb-1 mt-3 text-xl font-semibold">{formatTime(call.started_at)}</h1>
       <p className="mb-6 text-sm text-slate-600">
         {call.state} - duration {formatDuration(call.durationSeconds)} - status {call.rawStatus}
+        {call.callerLast4 && ` - caller ends ${call.callerLast4}`}
         {call.needsReview && " - needs review"}
         {call.urgent && " - urgent"}
       </p>

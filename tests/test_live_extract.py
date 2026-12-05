@@ -71,7 +71,22 @@ def test_schema_is_valid_for_strict_structured_output():
         if isinstance(schema, dict) and "items" in schema:
             walk(schema["items"])
     walk(live_extract.SCHEMA)
+    walk(live_extract.GOALS_SCHEMA)
     print("test_schema_is_valid_for_strict_structured_output PASS")
+
+
+def test_goal_check_schema_is_strict():
+    good = {"covered": {g: False for g in live_extract.GOALS}, "values": {g: None for g in live_extract.GOALS[:4]},
+            "urgent_flag": False, "urgent_note": None, "goodbye_said": False}
+    assert live_extract.parse_strict(json.dumps(good), live_extract.GOALS_SCHEMA) == good
+    bad = json.loads(json.dumps(good))
+    bad["covered"]["urgent"] = "no"
+    try:
+        live_extract.parse_strict(json.dumps(bad), live_extract.GOALS_SCHEMA)
+        raise AssertionError("a non-boolean covered value was accepted")
+    except ValueError:
+        pass
+    print("test_goal_check_schema_is_strict PASS")
 
 
 def test_redact_removes_child_names_everywhere():
@@ -135,6 +150,7 @@ if __name__ == "__main__":
     test_parse_accepts_the_schema()
     test_parse_rejects_anything_off_schema()
     test_schema_is_valid_for_strict_structured_output()
+    test_goal_check_schema_is_strict()
     test_redact_removes_child_names_everywhere()
     test_review_reasons_cross_check_the_in_call_notes()
     test_script_share_measures_language_drift()

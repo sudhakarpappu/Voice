@@ -19,6 +19,8 @@ export type ReviewCall = {
   urgent: boolean;
   summary: string | null;
   notes: string[];
+  // Only the last 4 digits of the caller's number leave the server.
+  callerLast4: string | null;
 };
 
 type CallRow = {
@@ -29,6 +31,8 @@ type CallRow = {
   staff_note?: string | null;
   urgent?: boolean | null;
   needs_review?: boolean | null;
+  // Stored only by the live-test calls, in the test database.
+  caller_number?: string | null;
 };
 
 const SUMMARY_PREFIX = "Call summary: ";
@@ -52,6 +56,7 @@ function toReviewCall(row: CallRow): ReviewCall {
     urgent: row.urgent === true,
     summary: summaryLine ? summaryLine.slice(SUMMARY_PREFIX.length) : null,
     notes: lines.filter((line) => line !== summaryLine),
+    callerLast4: row.caller_number ? row.caller_number.replace(/\D/g, "").slice(-4) || null : null,
   };
 }
 

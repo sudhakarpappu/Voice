@@ -1,8 +1,8 @@
 """Context prompts, goals and tools for the free-flowing live-model calls.
 
 The context is written in the call language, as OpenAI advises for GPT-Live.
-The facilitator details are made up for test calls; a real call would fill
-them from the database.
+The facilitator section comes from earlier calls from the same number
+(database.find_facilitator); with no match the prompt says nothing is known.
 """
 
 # NEEDS REVIEW: Kannada and Tamil prompt text by native speakers.
@@ -31,10 +31,8 @@ CONTEXT = {
 Vismaye Kalike ಒಂದು ಲಾಭರಹಿತ ಸಂಸ್ಥೆಯ ಶಾಲೆ ನಂತರದ ಕಾರ್ಯಕ್ರಮ. ನಗರದ ಬಡ ಬಡಾವಣೆಗಳ ಮಕ್ಕಳಿಗೆ ಫೆಸಿಲಿಟೇಟರ್‌ಗಳು ವಾರಕ್ಕೆ ಕೆಲವು ಕ್ಲಾಸ್ ತಗೋತಾರೆ.
 ಈ ಕಾಲ್‌ನ ಉದ್ದೇಶ: ಫೆಸಿಲಿಟೇಟರ್ ಮಾಡೋ ಕೆಲಸ ಎಷ್ಟು ಇದೆ, ಅದರಲ್ಲಿ ಏನೇನು ಇದೆ ಅಂತ ಅವರ ಮಾತಲ್ಲೇ ಕೇಳೋದು. ನಮಗೆ ಬರೀ ಅಂಕಿ ಬೇಡ, ಕಥೆ ಮತ್ತು ವಿವರ ಬೇಕು.
 
-# ಈ ಫೆಸಿಲಿಟೇಟರ್ (ಪರೀಕ್ಷೆಗೆ ಕಾಲ್ಪನಿಕ ವಿವರ)
-- ಹೆಸರು: ಲಕ್ಷ್ಮಿ. ಕೇಂದ್ರ: ಶಾಂತಿನಗರ.
-- ಕಳೆದ ವಾರ ಅವರು ಹೇಳಿದ್ದು: 3 ಕ್ಲಾಸ್, ಒಂದು ಕ್ಲಾಸ್‌ಗೆ ಸುಮಾರು 15 ಮಕ್ಕಳು, ಕನ್ನಡ ಅಕ್ಷರ ಮತ್ತು ಎಣಿಕೆ ಆಟ.
-- ಹಿಂದಿನ ತುರ್ತು ವಿಷಯ: ಯಾವುದೂ ಇಲ್ಲ.
+# ಈ ಫೆಸಿಲಿಟೇಟರ್
+{facilitator}
 - ಮಾತಾಡ್ತಿರೋರು ಬೇರೆ ಹೆಸರು ಹೇಳಿದ್ರೆ, ಅದೇ ಹೆಸರು ಬಳಸಿ.
 
 # ಕಾಲ್ ಶುರು
@@ -75,10 +73,8 @@ Vismaye Kalike ಒಂದು ಲಾಭರಹಿತ ಸಂಸ್ಥೆಯ ಶಾ�
 Vismaye Kalike ஒரு லாப நோக்கமில்லாத அமைப்போட பள்ளிக்குப் பிறகான திட்டம். நகரத்துல வசதி குறைஞ்ச பகுதிகள்ல இருக்கிற குழந்தைங்களுக்கு ஃபெசிலிடேட்டர்கள் வாரத்துக்கு சில கிளாஸ் எடுப்பாங்க.
 இந்த கால் எதுக்குன்னா: ஃபெசிலிடேட்டர் எவ்வளவு வேலை செய்யறாங்க, அதுல என்னென்ன இருக்குன்னு அவங்க வார்த்தையிலேயே கேக்கணும். வெறும் எண்கள் இல்ல, கதைகளும் விவரங்களும் வேணும்.
 
-# இந்த ஃபெசிலிடேட்டர் (டெஸ்ட்டுக்காக கற்பனை விவரம்)
-- பெயர்: லட்சுமி. மையம்: கணேசபுரம்.
-- போன வாரம் சொன்னது: 3 கிளாஸ், ஒரு கிளாஸுக்கு கிட்டத்தட்ட 15 குழந்தைங்க, தமிழ் எழுத்துக்களும் எண்ணும் விளையாட்டும்.
-- முன்னாடி அவசர விஷயம்: எதுவும் இல்லை.
+# இந்த ஃபெசிலிடேட்டர்
+{facilitator}
 - பேசுறவங்க வேற பெயர் சொன்னா, அந்த பெயரையே பயன்படுத்துங்க.
 
 # கால் ஆரம்பம்
@@ -126,26 +122,51 @@ TOOL_RULES = {
 - Keep talking naturally. Never say that you are writing something down.
 - A message that starts with "[Call system]" comes from the call system, not from the facilitator. Follow it quietly and do not read it out.
 """,
+    # GPT-Live made no tool calls on a real call, so the server tracks the
+    # goals from the transcript (live_extract.check_goals) and ends the call.
     "gpt": """# Notes (internal, never mention them)
-- Your backend keeps the call notes. Delegate to it silently: when the facilitator answers one of the goals, when they mention any problem or risk to a child or to themselves, and right after your goodbye so the call can end.
-- Keep talking naturally while it works. Never say that you are checking or writing something down, and never read backend results aloud.
-- Context added by the call system is not said by the facilitator. Follow it quietly.
+- Context added by the call system is not said by the facilitator. Follow it quietly and do not read it out.
+- After your goodbye, stop talking. The call system then ends the call.
 """,
 }
 
-# Instructions for the GPT-Live Responses backend, which only takes notes.
-BACKEND_INSTRUCTIONS = """You are the silent note-taker for a weekly phone check-in between a voice
-agent and a facilitator of an after-school programme for children.
-Read the conversation and call the tools:
-- record_fact for each goal the facilitator has answered and that is not yet
-  recorded with the same value: the goal, the value in English, and the
-  facilitator's own words as the quote.
-- flag_urgent once for any problem, risk or harm to a child or to the
-  facilitator, with a short English note.
-- end_call only after the voice agent has said goodbye.
-Never record children's names. Never invent a value that was not said.
-After the tool calls, reply with the single word "noted". Your text is never spoken.
-"""
+# The facilitator section of CONTEXT, from database.find_facilitator.
+FACILITATOR = {
+    "kn": {
+        "name": "- ಹೆಸರು: {name}",
+        "last": "- ಕಳೆದ ಸಲ ({date}) ಅವರು ಹೇಳಿದ್ದು: {report}",
+        "classes": "{} ಕ್ಲಾಸ್", "children": "ಒಂದು ಕ್ಲಾಸ್‌ಗೆ ಸುಮಾರು {} ಮಕ್ಕಳು",
+        "taught": "ಕಲಿಸಿದ್ದು: {}", "highlight": "ವಿಶೇಷ: {}",
+        "urgent": "- ಹಿಂದಿನ ತುರ್ತು ವಿಷಯ: {note}",
+        "use": "- ಹಿಂದಿನ ವಿಷಯವನ್ನ ಸಹಜವಾಗಿ ಮಾತಿನಲ್ಲಿ ಬಳಸಿ; ಪಟ್ಟಿ ಥರ ಓದಬೇಡಿ.",
+        "unknown": "- ಈ ನಂಬರ್‌ಗೆ ಹಿಂದಿನ ಮಾಹಿತಿ ಇಲ್ಲ. ಹೆಸರು ಅಥವಾ ಹಿಂದಿನ ವಾರದ ವಿಷಯ ಊಹಿಸಬೇಡಿ.",
+    },
+    "ta": {
+        "name": "- பெயர்: {name}",
+        "last": "- போன தடவை ({date}) சொன்னது: {report}",
+        "classes": "{} கிளாஸ்", "children": "ஒரு கிளாஸுக்கு கிட்டத்தட்ட {} குழந்தைங்க",
+        "taught": "சொல்லிக் கொடுத்தது: {}", "highlight": "சிறப்பு: {}",
+        "urgent": "- முன்னாடி அவசர விஷயம்: {note}",
+        "use": "- முந்தைய விஷயத்தை இயல்பா பேச்சுல பயன்படுத்துங்க; பட்டியல் மாதிரி படிக்காதீங்க.",
+        "unknown": "- இந்த நம்பருக்கு முன்னாடி எந்த தகவலும் இல்லை. பெயரையோ போன வார விஷயத்தையோ ஊகிக்காதீங்க.",
+    },
+}
+
+
+def facilitator_section(lang, facilitator):
+    text = FACILITATOR[lang]
+    if not facilitator:
+        return text["unknown"]
+    lines = []
+    if facilitator.get("name"):
+        lines.append(text["name"].format(name=facilitator["name"]))
+    last = facilitator.get("last") or {}
+    report = [text[key].format(last[key]) for key in ("classes", "children", "taught", "highlight") if last.get(key) is not None]
+    if report:
+        lines.append(text["last"].format(date=last["date"], report=", ".join(report)))
+    if facilitator.get("urgent_note"):
+        lines.append(text["urgent"].format(note=facilitator["urgent_note"]))
+    return "\n".join(lines + [text["use"]]) if lines else text["unknown"]
 
 TOOLS = [
     {
@@ -182,8 +203,9 @@ TOOLS = [
 ]
 
 
-def instructions(lang, engine):
-    return CONTEXT[lang].replace("{opening}", OPENING_TEXT[lang]) + "\n" + TOOL_RULES[engine]
+def instructions(lang, engine, facilitator=None):
+    context = CONTEXT[lang].replace("{opening}", OPENING_TEXT[lang])
+    return context.replace("{facilitator}", facilitator_section(lang, facilitator)) + "\n" + TOOL_RULES[engine]
 
 
 def open_goals_note(open_goals):

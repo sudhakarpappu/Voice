@@ -131,6 +131,39 @@ async def save_call_turns(stream_sid, turns):
             [(stream_sid, t["turn_index"], t["field"], t["question_text"], t["raw_transcript"]) for t in turns],
         )
 
+async def save_call_parties(stream_sid, caller, called, call_sid):
+    """Store the phone numbers and Exotel call id of a call. The columns exist
+    only in the live-test database (added by hand, not by init_db)."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE calls SET caller_number = $2, called_number = $3, call_sid = $4 WHERE stream_sid = $1",
+            stream_sid, caller, called, call_sid,
+        )
+
+async def find_facilitator(number):
+    """Name and last completed report of whoever called before from number
+    (its last 10 digits), or None. Live-test database only."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT f.name_english, f.name_tamil, f.classes, f.students_count, f.taught, f.impact_story, "
+            "c.started_at, c.urgent, c.staff_note "
+            "FROM calls c LEFT JOIN feedback f ON f.stream_sid = c.stream_sid "
+            "WHERE right(regexp_replace(coalesce(c.caller_number, ''), '[^0-9]', '', 'g'), 10) = $1 "
+            "AND c.status = 'completed' ORDER BY c.started_at DESC LIMIT 1",
+            number,
+        )
+    if row is None:
+        return None
+    urgent = [line[len("Urgent: "):] for line in (row["staff_note"] or "").split("\n") if line.startswith("Urgent: ")]
+    return {
+        "name": row["name_english"] or row["name_tamil"],
+        "last": {"date": row["started_at"].strftime("%d %b"), "classes": row["classes"],
+                 "children": row["students_count"], "taught": row["taught"], "highlight": row["impact_story"]},
+        "urgent_note": urgent[0] if row["urgent"] and urgent else None,
+    }
+
 async def save_teacher_data(stream_sid, data_dict):
     """Upsert the extracted weekly survey values in one statement."""
     if not data_dict:

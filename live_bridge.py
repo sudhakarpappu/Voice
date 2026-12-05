@@ -51,17 +51,25 @@ BARGE_IN_SECONDS = float(os.getenv("LIVE_BARGE_IN_SECONDS", "0.3"))
 # louder than this counts as bot speech.
 BOT_VOICE_DBFS = -50.0
 
-# Time budget from the start event. The hard stop plus the extraction
-# (live_extract.TIMEOUT_SECONDS) must stay under the function's maxDuration in
-# vercel.json: 300 s on the current Vercel plan. On a plan that allows 800 s,
-# use close 300 and hard stop 480.
+# Time budget from the start event. The latest hang-up (END_BY) plus the
+# extraction (live_extract.TIMEOUT_SECONDS) must stay under the function's
+# maxDuration in vercel.json: 300 s on the current Vercel plan. On a plan that
+# allows 800 s, use close 300 and hard stop 480.
 CLOSE_AT = float(os.getenv("LIVE_CLOSE_AT_SECONDS", "200"))
-HARD_STOP_AT = float(os.getenv("LIVE_HARD_STOP_SECONDS", "255"))
+HARD_STOP_AT = float(os.getenv("LIVE_HARD_STOP_SECONDS", "245"))
 REMIND_AT = (CLOSE_AT * 0.5, CLOSE_AT * 0.8)
 FINAL_NOTE_BEFORE_STOP = 30.0
 SILENT_CALLER_TIMEOUT = 30.0
-# After end_call, wait for the bot to finish speaking, at most this long.
+# Before hanging up, the bot may finish its sentence: at most this long after
+# an end_call or goodbye, and never after END_BY.
 END_CALL_DRAIN_TIMEOUT = 15.0
+END_BY = HARD_STOP_AT + 10.0
+# For engines without tools, the goals are checked from the transcript this
+# often while it grows (live_extract.check_goals).
+TRACK_EVERY = 10.0
+# A turn of at most this many characters from the other speaker ("mm", "ஆஹா,")
+# is a backchannel and does not split the current speaker's words.
+BACKCHANNEL_CHARS = 12
 # A call-system note waits for a pause in bot speech, at most this long.
 NOTE_MAX_WAIT = 8.0
 
@@ -83,6 +91,23 @@ OPENING_PCM = {
     (engine, lang): (Path(__file__).parent / "assets" / f"live-opening-{engine}-{lang}.pcm").read_bytes()
     for engine in live_engines.ENGINES for lang in live_prompts.OPENING_TEXT
 }
+
+
+def add_delta(turns, role, text, t):
+    """Add transcript text to the turns. Deltas from the two speakers
+    interleave; a short backchannel from the other speaker must not cut a word
+    or a name in two, or name removal misses the pieces."""
+    if turns and turns[-1]["role"] == role:
+        turns[-1]["text"] += text
+    elif len(turns) >= 2 and turns[-2]["role"] == role and len(turns[-1]["text"].strip()) <= BACKCHANNEL_CHARS:
+        turns[-2]["text"] += text
+    else:
+        turns.append({"role": role, "t": t, "text": text})
+
+
+def last_digits(number, count=10):
+    digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+    return digits[-count:] if digits else None
 
 
 def take_chunk(buffer, flush):
@@ -205,13 +230,19 @@ class LiveCall:
         self.metrics = {"engine_ready_s": None, "first_reply_s": None, "reply_gaps_s": [], "barge_ins": 0,
                         "engine_interruptions": 0, "dropped_opening_audio_s": 0.0, "caller_audio_s": 0.0,
                         "bot_audio_s": 0.0, "bot_speech_s": 0.0, "bot_overlaps": 0,
-                        "tool_calls": 0, "notes_sent": 0}
+                        "tool_calls": 0, "notes_sent": 0, "goal_checks": 0, "facilitator_known": False}
         # When the last audible bot audio was received, and when it ends playing.
         self.last_bot_voice_at = self.bot_voice_until = 0.0
         self.reply_pending = False
         self.tasks = []
         self.hung_up = asyncio.Event()
         self.registration = None
+        # Phone numbers and the Exotel call id: kept in memory and stored only
+        # in the test database, never logged or written to a file.
+        self.parties = {}
+        self.tracking = False
+        self.tracked_chars = 0
+        self.tracked_at = -TRACK_EVERY
 
     def now(self):
         return time.monotonic() - self.started if self.started else 0.0
@@ -261,7 +292,11 @@ class LiveCall:
         self.started = time.monotonic()
         self.started_at = datetime.now(timezone.utc)
         self.exotel_rate = int(start.get("media_format", {}).get("sample_rate") or RATE)
-        self.log(f"[EXOTEL] Start; Exotel rate {self.exotel_rate} Hz")
+        self.parties = {"caller": start.get("from"), "called": start.get("to"),
+                        "call_sid": start.get("call_sid") or packet.get("call_sid")}
+        # Field names only, so the start event can be checked without numbers in the logs.
+        self.log(f"[EXOTEL] Start; Exotel rate {self.exotel_rate} Hz; start fields {sorted(start)}; "
+                 f"caller number {'present' if self.parties['caller'] else 'missing'}")
         if self.exotel_rate != RATE:
             self.log(f"[WARN] Exotel is not at {RATE} Hz; resampling both ways. Add ?sample-rate={RATE} to the Voicebot URL.")
         self.tasks = [asyncio.create_task(coro) for coro in
@@ -312,8 +347,24 @@ class LiveCall:
                 self.engine_ready = False
                 self.log(f"[ERROR] Sending audio to the engine failed: {type(e).__name__}")
 
+    async def find_facilitator(self):
+        """Context from earlier calls from this number (test database only)."""
+        number = last_digits(self.parties.get("caller"))
+        if not (SAVE_TO_DB and number):
+            return None
+        try:
+            found = await asyncio.wait_for(database.find_facilitator(number), 2.0)
+        except Exception as e:
+            self.log(f"[ERROR] Facilitator lookup failed: {type(e).__name__}")
+            return None
+        self.metrics["facilitator_known"] = found is not None
+        self.log(f"[CONTEXT] Earlier call from this number: {'yes' if found else 'no'}")
+        return found
+
     async def run_engine(self):
         try:
+            # The context is fixed at session start; the opening clip covers the wait.
+            self.engine.facilitator = await self.find_facilitator()
             await self.engine.connect()
             async for event in self.engine.events():
                 if event["kind"] == "closed":
@@ -376,10 +427,7 @@ class LiveCall:
         return self.now() < self.bot_voice_until + 0.1
 
     def add_transcript(self, role, text):
-        if self.turns and self.turns[-1]["role"] == role:
-            self.turns[-1]["text"] += text
-        else:
-            self.turns.append({"role": role, "t": round(self.now(), 1), "text": text})
+        add_delta(self.turns, role, text, round(self.now(), 1))
 
     def open_goals(self):
         covered = set(self.facts) | ({"urgent"} if self.urgent_notes else set())
@@ -412,14 +460,14 @@ class LiveCall:
             self.log(f"[ERROR] Tool result not sent: {type(e).__name__}")
 
     async def hang_up_after_speech(self, reason):
-        deadline = self.now() + END_CALL_DRAIN_TIMEOUT
+        deadline = min(self.now() + END_CALL_DRAIN_TIMEOUT, END_BY)
         while self.now() < deadline and self.now() - self.bot_voice_until < 1.5:
             await asyncio.sleep(0.1)
         await self.hang_up(reason)
 
     async def hang_up(self, reason):
         self.ending = self.ending or reason
-        self.status = "completed" if reason == "end_call" else reason
+        self.status = "completed" if reason in ("end_call", "goodbye") else reason
         self.log(f"[END] Hanging up: {reason}")
         try:
             await self.ws.close()
@@ -447,9 +495,13 @@ class LiveCall:
             if not final_sent and now >= HARD_STOP_AT - FINAL_NOTE_BEFORE_STOP:
                 final_sent = True
                 self.queue_note(live_prompts.FINAL_NOTE)
-            if now >= HARD_STOP_AT:
-                await self.hang_up("hard_stop")
+            if now >= HARD_STOP_AT and not self.ending:
+                # Let the bot finish its sentence instead of cutting the goodbye.
+                self.ending = "hard_stop"
+                self.tasks.append(asyncio.create_task(self.hang_up_after_speech("hard_stop")))
                 return
+            if not self.engine.uses_tools and not self.tracking and not self.ending and self.tracking_due(now):
+                self.tasks.append(asyncio.create_task(self.track_goals()))
             caller_spoke = self.detector.last_voice_at is not None or any(t["role"] == "facilitator" for t in self.turns)
             if self.opening_done_at is not None and not caller_spoke and now - self.opening_done_at >= SILENT_CALLER_TIMEOUT:
                 await self.hang_up("idle_timeout")
@@ -465,6 +517,36 @@ class LiveCall:
                 except Exception as e:
                     self.log(f"[ERROR] Note not sent: {type(e).__name__}")
 
+    def tracking_due(self, now):
+        return sum(len(turn["text"]) for turn in self.turns) > self.tracked_chars and now - self.tracked_at >= TRACK_EVERY
+
+    async def track_goals(self):
+        """Goals, urgent items and the goodbye, read from the transcript by a
+        checker model, for engines that make no tool calls."""
+        self.tracking = True
+        self.tracked_at = self.now()
+        self.tracked_chars = sum(len(turn["text"]) for turn in self.turns)
+        try:
+            result = await asyncio.to_thread(live_extract.check_goals, [dict(turn) for turn in self.turns], self.lang)
+        except Exception as e:
+            self.log(f"[ERROR] Goal check failed: {type(e).__name__}: {e}")
+            return
+        finally:
+            self.tracking = False
+        self.metrics["goal_checks"] += 1
+        for goal in live_prompts.GOALS:
+            if result["covered"][goal] and goal not in self.facts:
+                value = result["values"].get(goal) if goal != "urgent" else ("flagged" if result["urgent_flag"] else "none")
+                self.facts[goal] = {"value": str(value or ""), "quote": "", "t": round(self.now(), 1)}
+                self.log(f"[GOALS] {goal} = {value!r}; open: {self.open_goals()}")
+        if result["urgent_flag"] and not self.urgent_notes:
+            self.urgent_notes.append(result["urgent_note"] or "Urgent item raised in the call.")
+            self.log("[GOALS] urgent flagged")
+        if result["goodbye_said"] and not self.ending:
+            self.log("[GOALS] The bot said goodbye; ending the call after its speech.")
+            self.ending = "goodbye"
+            self.tasks.append(asyncio.create_task(self.hang_up_after_speech("goodbye")))
+
     def cost_usd(self):
         if self.engine.name == "gpt":
             seconds = self.usage.get("seconds") or 0
@@ -475,7 +557,7 @@ class LiveCall:
     async def finish(self):
         duration = round(self.now(), 1)
         ended_at = datetime.now(timezone.utc)
-        if self.ending == "end_call":
+        if self.ending in ("end_call", "goodbye"):
             self.status = "completed"
         self.log(f"[END] Call over after {duration}s ({self.status}); running the extraction.")
         extraction, error = None, None
@@ -533,6 +615,8 @@ class LiveCall:
             await database.create_call(self.sid)
         calls = portal["calls"]
         await database.finish_call(self.sid, calls["status"])
+        if any(self.parties.values()):
+            await database.save_call_parties(self.sid, self.parties["caller"], self.parties["called"], self.parties["call_sid"])
         await database.add_staff_note(self.sid, calls["staff_note"], urgent=calls["urgent"],
                                       needs_review=calls["needs_review"])
         if portal["feedback"]:
