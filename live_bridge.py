@@ -56,14 +56,16 @@ BOT_VOICE_DBFS = -50.0
 # maxDuration in vercel.json: 300 s on the current Vercel plan. On a plan that
 # allows 800 s, use close 300 and hard stop 480.
 CLOSE_AT = float(os.getenv("LIVE_CLOSE_AT_SECONDS", "200"))
-HARD_STOP_AT = float(os.getenv("LIVE_HARD_STOP_SECONDS", "245"))
+HARD_STOP_AT = float(os.getenv("LIVE_HARD_STOP_SECONDS", "240"))
 REMIND_AT = (CLOSE_AT * 0.5, CLOSE_AT * 0.8)
 FINAL_NOTE_BEFORE_STOP = 30.0
 SILENT_CALLER_TIMEOUT = 30.0
 # Before hanging up, the bot may finish its sentence: at most this long after
-# an end_call or goodbye, and never after END_BY.
+# an end_call or goodbye, and never later than END_GRACE after the hard stop.
+# At the hard stop it gets HARD_STOP_DRAIN, then the closing clip plays.
 END_CALL_DRAIN_TIMEOUT = 15.0
-END_BY = HARD_STOP_AT + 10.0
+HARD_STOP_DRAIN = 5.0
+END_GRACE = 12.0
 # For engines without tools, the goals are checked from the transcript this
 # often while it grows (live_extract.check_goals).
 TRACK_EVERY = 10.0
@@ -87,10 +89,15 @@ SAVE_TO_DB = os.getenv("LIVE_SAVE_TO_DB") == "1"
 LOG_PART_CHARS = 3000
 
 
-OPENING_PCM = {
-    (engine, lang): (Path(__file__).parent / "assets" / f"live-opening-{engine}-{lang}.pcm").read_bytes()
-    for engine in live_engines.ENGINES for lang in live_prompts.OPENING_TEXT
-}
+def clips(kind):
+    return {
+        (engine, lang): (Path(__file__).parent / "assets" / f"live-{kind}-{engine}-{lang}.pcm").read_bytes()
+        for engine in live_engines.ENGINES for lang in live_prompts.OPENING_TEXT
+    }
+
+
+OPENING_PCM = clips("opening")
+CLOSING_PCM = clips("closing")
 
 
 def add_delta(turns, role, text, t):
@@ -209,6 +216,8 @@ class LiveCall:
         self.ws = websocket
         self.lang = lang
         self.opening = OPENING_PCM[engine, lang]
+        self.closing = CLOSING_PCM[engine, lang]
+        self.closing_started = False
         self.engine = live_engines.ENGINES[engine](lang)
         self.player = Player(self.send_media)
         self.detector = SpeechDetector()
@@ -386,6 +395,8 @@ class LiveCall:
             self.metrics["engine_ready_s"] = round(self.now(), 2)
             self.log("[ENGINE] Session ready.")
         elif kind == "audio":
+            if self.closing_started:
+                return
             if self.opening_done_at is None:
                 self.metrics["dropped_opening_audio_s"] += len(event["pcm"]) / BYTES_PER_SECOND
                 return
@@ -460,7 +471,7 @@ class LiveCall:
             self.log(f"[ERROR] Tool result not sent: {type(e).__name__}")
 
     async def hang_up_after_speech(self, reason):
-        deadline = min(self.now() + END_CALL_DRAIN_TIMEOUT, END_BY)
+        deadline = min(self.now() + END_CALL_DRAIN_TIMEOUT, HARD_STOP_AT + END_GRACE)
         while self.now() < deadline and self.now() - self.bot_voice_until < 1.5:
             await asyncio.sleep(0.1)
         await self.hang_up(reason)
@@ -474,6 +485,22 @@ class LiveCall:
         except Exception:
             pass
         self.hung_up.set()
+
+    async def close_with_goodbye(self):
+        """Hard stop without a goodbye from the bot: let it finish its sentence,
+        then play the closing in its voice and hang up."""
+        deadline = self.now() + HARD_STOP_DRAIN
+        while self.now() < deadline and self.now() - self.bot_voice_until < 1.0:
+            await asyncio.sleep(0.1)
+        self.closing_started = True
+        if self.bot_speaking():
+            await self.clear_playback("Hard stop")
+        self.log("[END] Playing the closing line.")
+        self.add_transcript("bot", live_prompts.CLOSING_TEXT[self.lang])
+        self.player.enqueue(self.closing)
+        while self.player.busy() and self.now() < HARD_STOP_AT + END_GRACE:
+            await asyncio.sleep(0.05)
+        await self.hang_up("hard_stop")
 
     def queue_note(self, text):
         self.notes.append(text)
@@ -496,9 +523,8 @@ class LiveCall:
                 final_sent = True
                 self.queue_note(live_prompts.FINAL_NOTE)
             if now >= HARD_STOP_AT and not self.ending:
-                # Let the bot finish its sentence instead of cutting the goodbye.
                 self.ending = "hard_stop"
-                self.tasks.append(asyncio.create_task(self.hang_up_after_speech("hard_stop")))
+                self.tasks.append(asyncio.create_task(self.close_with_goodbye()))
                 return
             if not self.engine.uses_tools and not self.tracking and not self.ending and self.tracking_due(now):
                 self.tasks.append(asyncio.create_task(self.track_goals()))

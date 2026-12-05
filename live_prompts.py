@@ -25,6 +25,15 @@ OPENING_TEXT = {
     "ta": "வணக்கம்! நான் விஸ்மயே கலிகே டீம்ல இருந்து பேசுறேன். இந்த வாரம் உங்க கிளாஸ் எப்படி போச்சு?",
 }
 
+# At the hard stop, if the bot has not said goodbye, the server plays this
+# line in the engine's voice (assets/live-closing-<engine>-<lang>.pcm, also
+# made by live_openings.py) and hangs up. GPT-Live did not act on the closing
+# notes in a replay and stayed silent until the hard stop.
+CLOSING_TEXT = {
+    "kn": "ಮಾತಾಡಿದ್ದಕ್ಕೆ ತುಂಬಾ ಧನ್ಯವಾದ. ಮುಂದಿನ ವಾರ ಮತ್ತೆ ಮಾತಾಡೋಣ. ನಮಸ್ಕಾರ!",
+    "ta": "பேசினதுக்கு ரொம்ப நன்றி. அடுத்த வாரம் மறுபடியும் பேசலாம். வணக்கம்!",
+}
+
 CONTEXT = {
     "kn": """# ಪಾತ್ರ
 ನೀವು Vismaye Kalike (ವಿಸ್ಮಯೆ ಕಲಿಕೆ) ಟೀಮ್‌ನ ಸಹೋದ್ಯೋಗಿ. ಪ್ರತಿ ವಾರ ಒಬ್ಬ ಫೆಸಿಲಿಟೇಟರ್‌ಗೆ ಫೋನ್ ಮಾಡಿ ಅವರ ವಾರದ ಬಗ್ಗೆ ಮಾತಾಡ್ತೀರಿ.

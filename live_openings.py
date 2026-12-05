@@ -1,13 +1,15 @@
-"""Generate the live-call openings in each engine's own voice.
+"""Generate the live-call opening and closing lines in each engine's own voice.
 
 The bridge plays assets/live-opening-<engine>-<lang>.pcm (16 kHz PCM16 mono)
 when a call starts, so the first sound is instant and in the same voice as the
-rest of the call. Each clip is spoken by the engine itself, with the voice and
+rest of the call, and assets/live-closing-<engine>-<lang>.pcm at the hard stop
+when the bot has not said goodbye. Each clip is spoken by the engine itself, with the voice and
 language settings the calls use, and is checked against its transcript.
 
-Run again after a change to live_prompts.OPENING_TEXT or to an engine voice:
-    python live_openings.py [gpt/kn gemini/ta ...]   (default: all four; needs
-    OPENAI_API_KEY and GEMINI_API_KEY)
+Run again after a change to live_prompts.OPENING_TEXT, CLOSING_TEXT or an
+engine voice:
+    python live_openings.py [opening/gpt/kn closing/gemini/ta ...]
+    (default: all eight; needs OPENAI_API_KEY and GEMINI_API_KEY)
 """
 import asyncio
 import audioop  # Removed in Python 3.13; .python-version pins 3.12, and pydub needs it too.
@@ -25,7 +27,9 @@ import websockets
 
 import live_engines
 import live_extract
-from live_prompts import OPENING_TEXT
+from live_prompts import CLOSING_TEXT, OPENING_TEXT
+
+TEXTS = {"opening": OPENING_TEXT, "closing": CLOSING_TEXT}
 
 RATE = live_engines.RATE
 ASSETS = Path(__file__).parent / "assets"
@@ -34,8 +38,8 @@ MIN_MATCH = 0.85
 ATTEMPTS = 3
 
 
-def path(engine, lang):
-    return ASSETS / f"live-opening-{engine}-{lang}.pcm"
+def path(kind, engine, lang):
+    return ASSETS / f"live-{kind}-{engine}-{lang}.pcm"
 
 
 def voiced(pcm):
@@ -59,13 +63,13 @@ def match(text, transcript):
     return difflib.SequenceMatcher(None, letters(text), letters(transcript)).ratio()
 
 
-async def gpt_clip(lang):
+async def gpt_clip(text, lang):
     engine = live_engines.GptLive
     async with websockets.connect(engine.URL, max_size=None,
                                   additional_headers={"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"}) as ws:
         await ws.send(json.dumps({"type": "session.start", "session": {
             "model": engine.MODEL,
-            "instructions": SAY.format(text=OPENING_TEXT[lang]),
+            "instructions": SAY.format(text=text),
             "audio": {"format": {"type": "audio/pcm", "rate": RATE}, "output": {"voice": engine.VOICE}},
             "input": [{"type": "message", "role": "developer",
                        "content": [{"type": "input_text", "text": "Say it now."}]}],
@@ -104,14 +108,14 @@ async def gpt_clip(lang):
     return bytes(audio), transcript
 
 
-async def gemini_clip(lang):
+async def gemini_clip(text, lang):
     engine = live_engines.GeminiLive(lang)
     async with websockets.connect(engine.URL, max_size=None,
                                   additional_headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}) as ws:
         await ws.send(json.dumps({"setup": {
             "model": f"models/{engine.MODEL}",
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": engine.speech_config()},
-            "systemInstruction": {"parts": [{"text": SAY.format(text=OPENING_TEXT[lang])}]},
+            "systemInstruction": {"parts": [{"text": SAY.format(text=text)}]},
             "outputAudioTranscription": {},
         }}, ensure_ascii=False))
         await asyncio.wait_for(ws.recv(), 15)  # setupComplete
@@ -130,22 +134,24 @@ async def gemini_clip(lang):
 
 
 async def main(only):
-    for engine, make in (("gpt", gpt_clip), ("gemini", gemini_clip)):
-        for lang in OPENING_TEXT:
-            if only and f"{engine}/{lang}" not in only:
-                continue
-            for attempt in range(1, ATTEMPTS + 1):
-                audio, transcript = await make(lang)
-                clip, score = trim(audio), match(OPENING_TEXT[lang], transcript)
-                # Every word must be in the call language's script: one Hindi
-                # word still scores above MIN_MATCH.
-                share = live_extract.script_share(transcript, lang)
-                print(f"{engine}/{lang} attempt {attempt}: {len(clip) / (2 * RATE):.1f}s, match {score:.2f}, script {share}: {transcript.strip()}")
-                if clip and score >= MIN_MATCH and share == 1.0:
-                    path(engine, lang).write_bytes(clip)
-                    break
-            else:
-                raise SystemExit(f"{engine}/{lang}: no clip matched the opening text")
+    for kind, texts in TEXTS.items():
+        for engine, make in (("gpt", gpt_clip), ("gemini", gemini_clip)):
+            for lang in texts:
+                name = f"{kind}/{engine}/{lang}"
+                if only and name not in only:
+                    continue
+                for attempt in range(1, ATTEMPTS + 1):
+                    audio, transcript = await make(texts[lang], lang)
+                    clip, score = trim(audio), match(texts[lang], transcript)
+                    # Every word must be in the call language's script: one Hindi
+                    # word still scores above MIN_MATCH.
+                    share = live_extract.script_share(transcript, lang)
+                    print(f"{name} attempt {attempt}: {len(clip) / (2 * RATE):.1f}s, match {score:.2f}, script {share}: {transcript.strip()}")
+                    if clip and score >= MIN_MATCH and share == 1.0:
+                        path(kind, engine, lang).write_bytes(clip)
+                        break
+                else:
+                    raise SystemExit(f"{name}: no clip matched the text")
 
 
 if __name__ == "__main__":

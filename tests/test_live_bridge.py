@@ -142,6 +142,8 @@ def test_openings_are_in_each_engine_voice_and_language():
             # Trimmed: sound starts within the first 0.2 s, so the caller hears
             # the greeting at once.
             assert live_bridge.dbfs(pcm[3200:6400]) > -50, (engine, lang)
+            closing = live_bridge.CLOSING_PCM[engine, lang]
+            assert len(closing) % 2 == 0 and 2.0 <= len(closing) / BYTES_PER_SECOND <= 6.0, (engine, lang)
     assert "ಈ ವಾರ ನಿಮ್ಮ ಕ್ಲಾಸ್ ಹೇಗಿತ್ತು?" in live_prompts.OPENING_TEXT["kn"]
     assert "ಎಷ್ಟು ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ" not in live_prompts.instructions("kn", "gpt"), "old scripted question still in the prompt"
     print("test_openings_are_in_each_engine_voice_and_language PASS")
@@ -381,9 +383,12 @@ def test_clock_sends_reminders_in_pauses_and_stops_the_call():
         call.facts["sessions"] = {"value": "3", "quote": "", "t": 0}
         # The bot speaks until 1.5 s, so the first reminder waits for the pause.
         call.bot_voice_until = 1.5
+        call.closing = tone(0.3)
+        player = asyncio.create_task(call.player.run())
         clock = asyncio.create_task(call.run_clock())
-        await asyncio.wait_for(call.hung_up.wait(), 6)
+        await asyncio.wait_for(call.hung_up.wait(), 8)
         await clock
+        player.cancel()
         return call
 
     with patch.object(live_bridge, "REMIND_AT", (0.5,)), patch.object(live_bridge, "CLOSE_AT", 3.0), \
@@ -395,6 +400,8 @@ def test_clock_sends_reminders_in_pauses_and_stops_the_call():
     assert "sessions held" not in notes[0], "a recorded goal is still listed as open"
     assert call.metrics["notes_sent"] == 3 and "Start closing now" in notes[1] and "must end now" in notes[2], notes
     assert call.ws.closed and call.status == "hard_stop"
+    assert [m["event"] for m in call.ws.sent] == ["media"] * 3, "the closing clip must play before the hang-up"
+    assert call.turns[-1]["text"].endswith("வணக்கம்!") or call.turns[-1]["text"].endswith("ನಮಸ್ಕಾರ!")
     print("test_clock_sends_reminders_in_pauses_and_stops_the_call PASS")
 
 
