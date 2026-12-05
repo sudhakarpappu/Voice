@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 export async function POST(req: NextRequest) {
   const { password } = await req.json();
 
-  if (password !== process.env.INTERNAL_PASSWORD) {
+  if (!process.env.INTERNAL_PASSWORD || password !== process.env.INTERNAL_PASSWORD) {
     return NextResponse.json({ ok: false }, { status: 401 });
   }
 

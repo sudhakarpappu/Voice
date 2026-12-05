@@ -61,7 +61,9 @@ function toReviewCall(row: CallRow): ReviewCall {
 }
 
 export async function listReviewCalls(): Promise<ReviewCall[]> {
-  const rows = await sql`SELECT to_jsonb(c) AS row FROM calls c ORDER BY c.started_at DESC LIMIT 200`;
+  const rows = await sql`SELECT to_jsonb(c) AS row FROM calls c
+    WHERE NOT starts_with(c.stream_sid, 'impact-demo-')
+    ORDER BY c.started_at DESC LIMIT 200`;
   return rows.map((r) => toReviewCall(r.row as CallRow));
 }
 

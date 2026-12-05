@@ -6,7 +6,7 @@ export function middleware(req: NextRequest) {
   }
 
   const session = req.cookies.get("internal_session")?.value;
-  if (session !== process.env.INTERNAL_PASSWORD) {
+  if (!process.env.INTERNAL_PASSWORD || session !== process.env.INTERNAL_PASSWORD) {
     return NextResponse.redirect(new URL("/internal/login", req.url));
   }
 

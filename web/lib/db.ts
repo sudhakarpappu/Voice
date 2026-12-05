@@ -38,6 +38,7 @@ export async function getCalls(): Promise<CallSummary[]> {
       feedback.name_english
     FROM calls
     LEFT JOIN feedback ON feedback.stream_sid = calls.stream_sid
+    WHERE NOT starts_with(calls.stream_sid, 'impact-demo-')
     ORDER BY calls.started_at DESC
   `;
   return rows as CallSummary[];
@@ -117,6 +118,7 @@ export async function getAggregateStats(): Promise<AggregateStats> {
       COALESCE(SUM(hours_taught), 0) as total_hours,
       COALESCE(SUM(students_count), 0) as total_students
     FROM feedback
+    WHERE NOT starts_with(COALESCE(stream_sid, ''), 'impact-demo-')
   `;
   return {
     total_responses: Number(row.total_responses),

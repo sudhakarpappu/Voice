@@ -45,3 +45,45 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Funder impact preview
+
+The impact overview and check-in drill-down run when `DATABASE_URL` points to
+`vismaye_live_test`, outside Vercel production. The overview defaults to
+fictional demo data. **Real calls only** shows the recorded calls in the test
+database. The staff call log and review queue use their existing internal login.
+
+From `web/`, initialize the test-only reporting table and seed the demo:
+
+```sh
+node --env-file=/path/to/test-db.env scripts/seed-impact-demo.mjs
+```
+
+The file supplies `TEST_DATABASE_URL`. The script checks the database name on
+both the client and server, and rerunning it updates only the reserved
+`impact-demo-` call records. Set the web preview’s `DATABASE_URL` and
+`INTERNAL_PASSWORD` as per-deployment overrides.
+
+### Reporting definitions
+
+- Call counts include completed calls and finished calls with a saved report.
+- Facilitator reach counts distinct recorded caller identities. The demo uses
+  fictional facilitator names. Records without an identity contribute to other
+  metrics but not facilitator reach.
+- Children reached sums the reported group size across check-ins. Repeat
+  attendance can appear in that total. Teaching hours use the saved value or
+  derive it from sessions and minutes per class when both are available.
+- Week boundaries follow India time. Each check-in contributes to at most one
+  broad topic category. Centre and support figures require a recorded value.
+- `impact_call_reports` holds funder-ready excerpts and centre and support
+  information keyed by the source call. Review and anonymize live excerpts
+  before adding them. Raw transcript, call notes, caller names, and review
+  flags are unavailable in funder routes. Where recorded, a detail page can
+  show the final four digits of the caller number.
+
+### Brand assets
+
+The wordmark is the public [ViKa logo](https://www.vismayakalike.org/logo_with_text.png).
+The hero photograph of a learning-centre drawing comes from the **Photos from
+our learning centres** gallery on the [Vismaya Kalike homepage](https://www.vismayakalike.org/en)
+(original image filename `IMG-20260201-WA0039.jpg`).
