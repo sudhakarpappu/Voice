@@ -239,10 +239,21 @@ def test_call_end_to_end_with_a_fake_engine():
     import app as app_module
 
     FakeEngine.instances.clear()
+    saved = []
+
+    def fake_db(name):
+        async def record(*args, **kwargs):
+            saved.append((name, args, kwargs))
+        return record
+
+    db = {name: fake_db(name) for name in
+          ("create_call", "finish_call", "add_staff_note", "save_teacher_data", "save_call_turns")}
     frame = 0.1
     with patch.dict(live_engines.ENGINES, {"gpt": FakeEngine}), \
             patch.dict(live_bridge.OPENING_PCM, {("gpt", "ta"): tone(0.3)}), \
             patch.object(live_bridge.live_extract, "extract", fake_extract), \
+            patch.object(live_bridge, "SAVE_TO_DB", True), \
+            patch.multiple(live_bridge.database, **db), \
             patch("builtins.print", wraps=print) as printed:
         client = TestClient(app_module.app)
         with client.websocket_connect("/ws-live/gpt/ta?sample-rate=16000") as ws:
@@ -308,6 +319,12 @@ def test_call_end_to_end_with_a_fake_engine():
     assert record["portal"]["feedback"]["classes"] == 3
     assert record["portal"]["calls"]["staff_note"].startswith("Call summary: Took three classes.")
     assert record["portal"]["calls"]["needs_review"] is True
+    assert [name for name, _, _ in saved] == ["create_call", "finish_call", "add_staff_note",
+                                              "save_teacher_data", "save_call_turns"], saved
+    assert saved[1][1] == ("sid-live-1", "completed")
+    assert saved[2][2] == {"urgent": False, "needs_review": True}
+    assert saved[3][1] == ("sid-live-1", {"classes": 3}), "null fields must not overwrite"
+    assert saved[4][1][1][0]["raw_transcript"] == "மூணு கிளாஸ் எடுத்தேன்"
     print("test_call_end_to_end_with_a_fake_engine PASS")
 
 

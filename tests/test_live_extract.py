@@ -107,12 +107,14 @@ def test_portal_rows_match_the_review_tables():
         {"role": "facilitator", "t": 5.0, "text": "மூணு கிளாஸ்"},
         {"role": "bot", "t": 7.0, "text": "எத்தனை குழந்தைங்க வந்தாங்க?"},
         {"role": "facilitator", "t": 9.0, "text": "பன்னெண்டு"},
+        {"role": "bot", "t": 11.0, "text": "சரியா?"},
     ]
     rows = live_extract.portal_rows("sid-1", "completed", "2026-12-04T10:00:00+00:00", "2026-12-04T10:04:00+00:00",
                                     turns, VALID, ["child absent"], ["low confidence: x"])
     assert rows["call_turns"] == [
         {"turn_index": 0, "field": "conversation", "question_text": "", "raw_transcript": "மூணு கிளாஸ்"},
         {"turn_index": 1, "field": "conversation", "question_text": "எத்தனை குழந்தைங்க வந்தாங்க?", "raw_transcript": "பன்னெண்டு"},
+        {"turn_index": 2, "field": "conversation", "question_text": "சரியா?", "raw_transcript": ""},
     ]
     assert rows["feedback"] == {"stream_sid": "sid-1", "classes": 3, "students_count": 12,
                                 "taught": "Tamil letters and a counting game",
@@ -120,6 +122,8 @@ def test_portal_rows_match_the_review_tables():
     note = rows["calls"]["staff_note"].split("\n")
     assert note[0] == "Call summary: The facilitator held three classes. Twelve children came to each."
     assert note[1:] == ["Urgent: A child has not come for two weeks; family may be moving.",
+                        "Work observed: teaching letters; visiting a family",
+                        "Quotes: முதல் தடவை கவிதா படிச்சா",
                         "Urgent (in call): child absent", "Review: low confidence: x"]
     assert rows["calls"]["urgent"] is True and rows["calls"]["needs_review"] is True
     failed = live_extract.portal_rows("sid-2", "hard_stop", "a", "b", [], None, [], ["extraction failed"])

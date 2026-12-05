@@ -194,14 +194,18 @@ def script_share(text, lang):
 
 
 def portal_rows(stream_sid, status, started_at, ended_at, turns, extraction, urgent_notes, reasons):
-    """The rows the review portal reads (calls, feedback, call_turns), for a test
-    database if one is approved. Facilitator turns are paired with the bot line
-    before them, the way call_turns pairs a question with its answer."""
+    """The rows the review portal reads (calls, feedback, call_turns). Facilitator
+    turns are paired with the bot line before them, the way call_turns pairs a
+    question with its answer."""
     notes = []
     if extraction:
         notes.append(f"Call summary: {' '.join(extraction['narrative'].split())}")
         if extraction["urgent"]["flag"] and extraction["urgent"]["note"]:
             notes.append(f"Urgent: {extraction['urgent']['note']}")
+        if extraction["work_observed"]:
+            notes.append(f"Work observed: {'; '.join(extraction['work_observed'])}")
+        if extraction["quotes"]:
+            notes.append(f"Quotes: {' | '.join(extraction['quotes'])}")
     notes += [f"Urgent (in call): {note}" for note in urgent_notes]
     notes += [f"Review: {reason}" for reason in reasons]
     call_turns = []
@@ -212,6 +216,11 @@ def portal_rows(stream_sid, status, started_at, ended_at, turns, extraction, urg
         else:
             call_turns.append({"turn_index": len(call_turns), "field": "conversation",
                                "question_text": last_bot, "raw_transcript": turn["text"]})
+            last_bot = ""
+    if last_bot:
+        # The bot's last words (often the recap) had no answer after them.
+        call_turns.append({"turn_index": len(call_turns), "field": "conversation",
+                           "question_text": last_bot, "raw_transcript": ""})
     feedback = None
     if extraction:
         feedback = {

@@ -119,6 +119,18 @@ async def finish_call(stream_sid, status):
             status, stream_sid,
         )
 
+async def save_call_turns(stream_sid, turns):
+    """Store a call's transcript as question and answer turns."""
+    if not turns:
+        return
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            "INSERT INTO call_turns (stream_sid, turn_index, field, question_text, raw_transcript) "
+            "VALUES ($1, $2, $3, $4, $5)",
+            [(stream_sid, t["turn_index"], t["field"], t["question_text"], t["raw_transcript"]) for t in turns],
+        )
+
 async def save_teacher_data(stream_sid, data_dict):
     """Upsert the extracted weekly survey values in one statement."""
     if not data_dict:

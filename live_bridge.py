@@ -7,8 +7,10 @@ wss://<host>/ws-live/<engine>/<lang>?sample-rate=16000 so both legs carry
 
 The opening plays first, pre-generated in the engine's own voice
 (live_openings.py); then the engine leads the conversation from the context
-prompt in live_prompts. Nothing here touches the database:
-transcripts and the post-call extraction go to the function logs only.
+prompt in live_prompts. The call record always goes to the function logs. It
+is also written to the database (calls, feedback, call_turns) only when
+LIVE_SAVE_TO_DB=1, which is set per deployment on the test preview whose
+DATABASE_URL is the separate test database.
 """
 import asyncio
 import audioop  # Removed in Python 3.13; .python-version pins 3.12, and pydub needs it too.
@@ -23,6 +25,7 @@ from pathlib import Path
 
 import fastapi
 
+import database
 import live_engines
 import live_extract
 import live_prompts
@@ -67,6 +70,10 @@ NOTE_MAX_WAIT = 8.0
 GPT_LIVE_USD_PER_MINUTE = 0.05
 GEMINI_INPUT_USD_PER_MINUTE = 0.005
 GEMINI_OUTPUT_USD_PER_MINUTE = 0.018
+
+# Off by default, so a deployment with the production DATABASE_URL never
+# stores test calls.
+SAVE_TO_DB = os.getenv("LIVE_SAVE_TO_DB") == "1"
 
 # Log lines longer than this are split, so the record survives log transports.
 LOG_PART_CHARS = 3000
@@ -204,6 +211,7 @@ class LiveCall:
         self.reply_pending = False
         self.tasks = []
         self.hung_up = asyncio.Event()
+        self.registration = None
 
     def now(self):
         return time.monotonic() - self.started if self.started else 0.0
@@ -258,6 +266,9 @@ class LiveCall:
             self.log(f"[WARN] Exotel is not at {RATE} Hz; resampling both ways. Add ?sample-rate={RATE} to the Voicebot URL.")
         self.tasks = [asyncio.create_task(coro) for coro in
                       (self.player.run(), self.play_opening(), self.run_engine(), self.run_clock())]
+        if SAVE_TO_DB:
+            # Registered at once, so a call cut off mid-way still shows.
+            self.registration = asyncio.create_task(database.create_call(self.sid))
 
     async def send_media(self, pcm):
         if self.exotel_rate != RATE:
@@ -505,6 +516,26 @@ class LiveCall:
         for index, part in enumerate(parts, 1):
             print(f"[LIVE-RECORD {self.sid} {index}/{len(parts)}] {part}")
         self.log(f"[END] Record logged in {len(parts)} parts; review reasons: {reasons}")
+        if SAVE_TO_DB:
+            try:
+                await self.save_to_database(record["portal"])
+                self.log("[DATABASE] Call, feedback and turns saved.")
+            except Exception as e:
+                self.log(f"[ERROR] Database save failed: {type(e).__name__}: {e}")
+
+    async def save_to_database(self, portal):
+        if self.registration is not None:
+            await self.registration
+        else:
+            await database.create_call(self.sid)
+        calls = portal["calls"]
+        await database.finish_call(self.sid, calls["status"])
+        await database.add_staff_note(self.sid, calls["staff_note"], urgent=calls["urgent"],
+                                      needs_review=calls["needs_review"])
+        if portal["feedback"]:
+            values = {k: v for k, v in portal["feedback"].items() if k != "stream_sid" and v is not None}
+            await database.save_teacher_data(self.sid, values)
+        await database.save_call_turns(self.sid, portal["call_turns"])
 
 
 @router.websocket("/ws-live/{engine}/{lang}")
