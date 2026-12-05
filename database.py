@@ -142,8 +142,9 @@ async def save_call_parties(stream_sid, caller, called, call_sid):
         )
 
 async def find_facilitator(number):
-    """Name and last completed report of whoever called before from number
-    (its last 10 digits), or None. Live-test database only."""
+    """Name and last report of whoever called before from number (its last
+    10 digits): the latest finished call with saved data, whether the bot or
+    the caller ended it. None when there is no such call. Live-test database only."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -151,7 +152,7 @@ async def find_facilitator(number):
             "c.started_at, c.urgent, c.staff_note "
             "FROM calls c LEFT JOIN feedback f ON f.stream_sid = c.stream_sid "
             "WHERE right(regexp_replace(coalesce(c.caller_number, ''), '[^0-9]', '', 'g'), 10) = $1 "
-            "AND c.status = 'completed' ORDER BY c.started_at DESC LIMIT 1",
+            "AND c.status <> 'in_progress' AND f.stream_sid IS NOT NULL ORDER BY c.started_at DESC LIMIT 1",
             number,
         )
     if row is None:
