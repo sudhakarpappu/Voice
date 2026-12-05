@@ -135,7 +135,7 @@ export default async function ImpactOverview({ searchParams }: PageProps<"/">) {
                 </article>
               ))}
             </div>
-          ) : <p className="impact-empty">Reviewed stories and quotes will appear here when they’re ready to share.</p>}
+          ) : <p className="impact-empty">No stories or quotes are available for this dataset yet.</p>}
         </div>
       </section>
 

@@ -1,4 +1,5 @@
 import { neon } from "@neondatabase/serverless";
+import { impactContent, numberOrNull, teachingHours, type TranscriptTurn } from "./impact-content";
 import type { Dataset, ImpactCall } from "./impact-metrics";
 
 export function impactEnabled() {
@@ -12,12 +13,16 @@ export function impactEnabled() {
   }
 }
 
-type TranscriptTurn = { question: string; answer: string };
 type ImpactRow = ImpactCall & { callerLast4: string | null; transcript: TranscriptTurn[] | null };
-
-function numberOrNull(value: number | null): number | null {
-  return value !== null && Number.isFinite(value) && value >= 0 ? value : null;
-}
+type DbRow = Omit<ImpactRow, "hours"> & {
+  hoursTaught: number | null;
+  minutesPerClass: number | null;
+  note: string | null;
+  highlight: string | null;
+  facilitatorNames: (string | null)[];
+  conversation: TranscriptTurn[] | null;
+  hidden: boolean;
+};
 
 export async function readImpactCalls(data: Dataset, id?: string): Promise<ImpactRow[]> {
   if (!impactEnabled()) return [];
@@ -27,7 +32,8 @@ export async function readImpactCalls(data: Dataset, id?: string): Promise<Impac
     WITH reports AS (
       SELECT c.stream_sid, c.started_at, f.classes, f.students_count, f.hours_taught, f.minutes_per_class,
         to_jsonb(c)->>'caller_number' AS caller_number, r.facilitator, r.centre, r.story, r.quote,
-        r.issue, r.follow_up, r.transcript,
+        r.issue, r.follow_up, r.transcript, c.staff_note, f.impact_story, f.name_english, f.name_tamil,
+        COALESCE(r.hidden_from_funders, false) AS hidden,
         COALESCE(r.topic, CASE
           WHEN f.taught ~* '(read|story|letter|literacy|alphabet|ಓದು|ಕಥೆ|ಅಕ್ಷರ|கதை|எழுத்து)' THEN 'Reading & storytelling'
           WHEN f.taught ~* '(math|number|count|addition|ಗಣಿತ|எண்|கணக்கு)' THEN 'Numeracy'
@@ -51,18 +57,52 @@ export async function readImpactCalls(data: Dataset, id?: string): Promise<Impac
       COALESCE(md5(NULLIF(right(regexp_replace(caller_number, '[^0-9]', '', 'g'), 10), '')),
         md5(NULLIF(facilitator, ''))) AS "facilitatorKey",
       facilitator, centre, topic, classes AS sessions, students_count AS children,
-      COALESCE(hours_taught, classes::double precision * minutes_per_class / 60) AS hours,
+      hours_taught AS "hoursTaught", minutes_per_class AS "minutesPerClass",
+      staff_note AS note, impact_story AS highlight, hidden,
+      ARRAY[name_english, name_tamil] AS "facilitatorNames",
       story, quote, issue, follow_up AS "followUp",
       CASE WHEN ${Boolean(id)} THEN NULLIF(right(regexp_replace(caller_number, '[^0-9]', '', 'g'), 4), '') END AS "callerLast4",
-      CASE WHEN ${Boolean(id)} THEN transcript END AS transcript
+      CASE WHEN ${Boolean(id)} AND NOT hidden THEN transcript END AS transcript,
+      CASE WHEN ${Boolean(id)} AND NOT hidden AND transcript IS NULL THEN (
+        SELECT jsonb_agg(jsonb_build_object('question', t.question_text, 'answer', t.raw_transcript) ORDER BY t.turn_index, t.id)
+        FROM call_turns t
+        WHERE t.stream_sid = reports.stream_sid AND t.field = 'conversation'
+      ) END AS conversation
     FROM reports
     ORDER BY started_at DESC, stream_sid DESC
   `;
 
-  return (rows as ImpactRow[]).map((row) => ({
-    ...row,
-    sessions: numberOrNull(row.sessions),
-    children: numberOrNull(row.children),
-    hours: numberOrNull(row.hours),
-  }));
+  return (rows as DbRow[]).map((row) => {
+    const { id, date, week, facilitatorKey, facilitator, centre, topic, callerLast4 } = row;
+    const sessions = numberOrNull(row.sessions);
+    return {
+      id, date, week, facilitatorKey, facilitator, centre, topic, callerLast4, sessions,
+      children: numberOrNull(row.children),
+      hours: teachingHours(row.hoursTaught, sessions, numberOrNull(row.minutesPerClass)),
+      ...impactContent(row),
+    };
+  });
+}
+
+export async function setFunderContentHidden(streamSid: string, hidden: boolean) {
+  if (!impactEnabled()) return;
+  const sql = neon(process.env.DATABASE_URL!);
+  await sql`
+    INSERT INTO impact_call_reports (stream_sid, hidden_from_funders)
+    SELECT stream_sid, ${hidden} FROM calls
+    WHERE stream_sid = ${streamSid}
+      AND current_database() = 'vismaye_live_test'
+      AND NOT starts_with(stream_sid, 'impact-demo-')
+    ON CONFLICT (stream_sid) DO UPDATE SET hidden_from_funders = EXCLUDED.hidden_from_funders
+  `;
+}
+
+export async function isFunderContentHidden(streamSid: string) {
+  if (!impactEnabled() || streamSid.startsWith("impact-demo-")) return null;
+  const sql = neon(process.env.DATABASE_URL!);
+  const [row] = await sql`
+    SELECT hidden_from_funders FROM impact_call_reports
+    WHERE stream_sid = ${streamSid} AND current_database() = 'vismaye_live_test'
+  `;
+  return row?.hidden_from_funders === true;
 }

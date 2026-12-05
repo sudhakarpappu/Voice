@@ -65,6 +65,7 @@ try {
       follow_up text,
       transcript jsonb CHECK (transcript IS NULL OR jsonb_typeof(transcript) = 'array')
     )`,
+    sql`ALTER TABLE impact_call_reports ADD COLUMN IF NOT EXISTS hidden_from_funders boolean NOT NULL DEFAULT false`,
     sql`INSERT INTO calls (stream_sid, status, started_at, ended_at)
       SELECT stream_sid, 'completed', started_at, ended_at
       FROM jsonb_to_recordset(${JSON.stringify(reports)}::jsonb)

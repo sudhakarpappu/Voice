@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { isFunderContentHidden } from "@/lib/impact";
 import { formatDuration, formatTime, getReviewDetail } from "@/lib/review";
+import { changeFunderVisibility } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +33,7 @@ export default async function ReviewDetailPage({ params }: { params: Promise<{ s
   const detail = await getReviewDetail(streamSid);
   if (!detail) notFound();
   const { call, turns, feedback } = detail;
+  const funderContentHidden = await isFunderContentHidden(streamSid);
 
   return (
     <>
@@ -44,6 +47,21 @@ export default async function ReviewDetailPage({ params }: { params: Promise<{ s
         {call.needsReview && " - needs review"}
         {call.urgent && " - urgent"}
       </p>
+
+      {funderContentHidden !== null && (
+        <Section title="Funder visibility">
+          <p className="mb-2 text-sm text-slate-600">
+            {funderContentHidden
+              ? "The story, quote and transcript are hidden from funders."
+              : "Funders can see the saved story, quote and name-cleaned transcript when available."}
+          </p>
+          <form action={changeFunderVisibility.bind(null, streamSid, !funderContentHidden)}>
+            <button type="submit" className="rounded border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">
+              {funderContentHidden ? "Show content to funders" : "Hide content from funders"}
+            </button>
+          </form>
+        </Section>
+      )}
 
       <Section title="Staff summary">
         {call.summary ? <p className="text-sm">{call.summary}</p> : <NotSaved what="A staff summary" />}

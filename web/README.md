@@ -75,11 +75,17 @@ both the client and server, and rerunning it updates only the reserved
   derive it from sessions and minutes per class when both are available.
 - Week boundaries follow India time. Each check-in contributes to at most one
   broad topic category. Centre and support figures require a recorded value.
-- `impact_call_reports` holds funder-ready excerpts and centre and support
-  information keyed by the source call. Review and anonymize live excerpts
-  before adding them. Raw transcript, call notes, caller names, and review
-  flags are unavailable in funder routes. Where recorded, a detail page can
-  show the final four digits of the caller number.
+- Recorded test calls use the saved extraction narrative, a facilitator
+  quote and name-cleaned conversation turns. Prepared excerpts in
+  `impact_call_reports` take precedence. Staff can hide a call’s story,
+  quote and transcript from its detail page under `/internal/review`.
+- A saved support issue contributes to the dashboard count. Private staff
+  notes and review flags stay in staff review. Follow-ups count only when
+  explicitly recorded. The funder view shows at most the final four digits
+  of the caller number and removes known names and contact information from
+  the displayed text.
+- Hours are added at their stored precision and displayed as whole numbers.
+  A call without a reported duration says “Not asked in this call.”
 
 ### Brand assets
 

@@ -103,7 +103,7 @@ export function recentWeeks(calls: ImpactCall[]) {
 
 const dateFormatter = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 const weekFormatter = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
-const numberFormatter = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 });
+const numberFormatter = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 
 export const formatImpactDate = (value: string) => dateFormatter.format(new Date(value));
 export const formatImpactWeek = (value: string) => weekFormatter.format(new Date(value));

@@ -30,7 +30,7 @@ export default async function CheckInDetail({ params, searchParams }: PageProps<
           <dl className="impact-detail-facts">
             <div><dt>Class sessions held</dt><dd>{formatImpactNumber(call.sessions)}</dd></div>
             <div><dt>Children reported</dt><dd>{formatImpactNumber(call.children)}</dd></div>
-            <div><dt>Hours taught</dt><dd>{formatImpactNumber(call.hours)}</dd></div>
+            <div><dt>Hours taught</dt><dd>{call.hours === null ? "Not asked in this call" : formatImpactNumber(call.hours)}</dd></div>
             <div><dt>Topic</dt><dd>{call.topic ?? "Unrecorded"}</dd></div>
           </dl>
         </article>
