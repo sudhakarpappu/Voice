@@ -5,8 +5,9 @@ Live), lang "kn" or "ta". Point the Exotel Voicebot applet at
 wss://<host>/ws-live/<engine>/<lang>?sample-rate=16000 so both legs carry
 16 kHz PCM16 and audio passes through without resampling.
 
-The recorded opening plays first; then the engine leads the conversation from
-the context prompt in live_prompts. Nothing here touches the database:
+The opening plays first, pre-generated in the engine's own voice
+(live_openings.py); then the engine leads the conversation from the context
+prompt in live_prompts. Nothing here touches the database:
 transcripts and the post-call extraction go to the function logs only.
 """
 import asyncio
@@ -71,13 +72,10 @@ GEMINI_OUTPUT_USD_PER_MINUTE = 0.018
 LOG_PART_CHARS = 3000
 
 
-def upsample_opening(lang):
-    """The bundled opening is 8 kHz; Exotel and the engines run at 16 kHz."""
-    pcm = (Path(__file__).parent / "assets" / f"opening-{lang}.pcm").read_bytes()
-    return audioop.ratecv(pcm, 2, 1, 8000, RATE, None)[0]
-
-
-OPENING_PCM = {lang: upsample_opening(lang) for lang in live_prompts.OPENING_TEXT}
+OPENING_PCM = {
+    (engine, lang): (Path(__file__).parent / "assets" / f"live-opening-{engine}-{lang}.pcm").read_bytes()
+    for engine in live_engines.ENGINES for lang in live_prompts.OPENING_TEXT
+}
 
 
 def take_chunk(buffer, flush):
@@ -178,6 +176,7 @@ class LiveCall:
     def __init__(self, websocket, engine, lang):
         self.ws = websocket
         self.lang = lang
+        self.opening = OPENING_PCM[engine, lang]
         self.engine = live_engines.ENGINES[engine](lang)
         self.player = Player(self.send_media)
         self.detector = SpeechDetector()
@@ -274,11 +273,11 @@ class LiveCall:
         self.log(f"[BARGE-IN] {why}; cleared {dropped:.2f}s of bot audio.")
 
     async def play_opening(self):
-        self.player.enqueue(OPENING_PCM[self.lang])
+        self.player.enqueue(self.opening)
         while self.player.busy():
             await asyncio.sleep(0.05)
         self.opening_done_at = self.now()
-        self.log("[OPENING] Recorded opening finished; caller audio now goes to the engine.")
+        self.log("[OPENING] Opening finished; caller audio now goes to the engine.")
 
     async def on_caller_audio(self, pcm):
         if self.exotel_rate != RATE:
@@ -510,7 +509,7 @@ class LiveCall:
 
 @router.websocket("/ws-live/{engine}/{lang}")
 async def live_call(websocket: fastapi.WebSocket, engine: str, lang: str):
-    if engine not in live_engines.ENGINES or lang not in OPENING_PCM:
+    if (engine, lang) not in OPENING_PCM:
         await websocket.close(code=1008)
         return
     await websocket.accept()

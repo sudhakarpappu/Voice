@@ -116,11 +116,19 @@ def test_speech_detector_reports_sustained_speech_once():
     print("test_speech_detector_reports_sustained_speech_once PASS")
 
 
-def test_opening_is_upsampled_to_16_khz():
-    for lang in ("kn", "ta"):
-        source = (live_bridge.Path(live_bridge.__file__).parent / "assets" / f"opening-{lang}.pcm").read_bytes()
-        assert abs(len(live_bridge.OPENING_PCM[lang]) - 2 * len(source)) <= 4
-    print("test_opening_is_upsampled_to_16_khz PASS")
+def test_openings_are_in_each_engine_voice_and_language():
+    import live_prompts
+    for engine in ("gpt", "gemini"):
+        for lang in ("kn", "ta"):
+            pcm = live_bridge.OPENING_PCM[engine, lang]
+            seconds = len(pcm) / BYTES_PER_SECOND
+            assert len(pcm) % 2 == 0 and 2.0 <= seconds <= 8.0, (engine, lang, seconds)
+            # Trimmed: sound starts within the first 0.2 s, so the caller hears
+            # the greeting at once.
+            assert live_bridge.dbfs(pcm[3200:6400]) > -50, (engine, lang)
+    assert "ಈ ವಾರ ನಿಮ್ಮ ಕ್ಲಾಸ್ ಹೇಗಿತ್ತು?" in live_prompts.OPENING_TEXT["kn"]
+    assert "ಎಷ್ಟು ಕ್ಲಾಸ್ ತಗೊಂಡ್ರಿ" not in live_prompts.instructions("kn", "gpt"), "old scripted question still in the prompt"
+    print("test_openings_are_in_each_engine_voice_and_language PASS")
 
 
 def test_gpt_live_session_start_and_events():
@@ -128,7 +136,7 @@ def test_gpt_live_session_start_and_events():
     start = engine.start_event()["session"]
     assert start["model"] == "gpt-live-1.1"
     assert start["audio"]["format"] == {"type": "audio/pcm", "rate": 16000}
-    assert "வணக்கம்! இந்த வாரம்" in start["instructions"], "opening line missing from the context"
+    assert "இந்த வாரம் உங்க கிளாஸ் எப்படி போச்சு?" in start["instructions"], "opening line missing from the context"
     backend = start["delegation"]["responses"]
     assert [tool["name"] for tool in backend["tools"]] == ["record_fact", "flag_urgent", "end_call"]
     assert all(tool["strict"] and tool["parameters"]["additionalProperties"] is False for tool in backend["tools"])
@@ -156,7 +164,8 @@ def test_gemini_live_setup_and_events():
     declaration = setup["tools"][0]["functionDeclarations"][0]
     assert declaration["parameters"]["type"] == "OBJECT"
     assert declaration["parameters"]["properties"]["topic"]["type"] == "STRING"
-    assert "ನಮಸ್ಕಾರ! ಈ ವಾರ" in setup["systemInstruction"]["parts"][0]["text"]
+    assert "ಈ ವಾರ ನಿಮ್ಮ ಕ್ಲಾಸ್ ಹೇಗಿತ್ತು?" in setup["systemInstruction"]["parts"][0]["text"]
+    assert setup["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Zephyr"
 
     out_24k = struct.pack("<2400h", *([1000] * 2400))  # 100 ms at 24 kHz
     events = engine.parse({"serverContent": {"modelTurn": {"parts": [
@@ -232,7 +241,7 @@ def test_call_end_to_end_with_a_fake_engine():
     FakeEngine.instances.clear()
     frame = 0.1
     with patch.dict(live_engines.ENGINES, {"gpt": FakeEngine}), \
-            patch.dict(live_bridge.OPENING_PCM, {"ta": tone(0.3)}), \
+            patch.dict(live_bridge.OPENING_PCM, {("gpt", "ta"): tone(0.3)}), \
             patch.object(live_bridge.live_extract, "extract", fake_extract), \
             patch("builtins.print", wraps=print) as printed:
         client = TestClient(app_module.app)
@@ -349,7 +358,7 @@ if __name__ == "__main__":
     test_player_pads_the_tail_after_the_engine_pauses()
     test_player_clear_drops_queued_audio()
     test_speech_detector_reports_sustained_speech_once()
-    test_opening_is_upsampled_to_16_khz()
+    test_openings_are_in_each_engine_voice_and_language()
     test_gpt_live_session_start_and_events()
     test_gemini_live_setup_and_events()
     test_call_end_to_end_with_a_fake_engine()

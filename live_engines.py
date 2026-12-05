@@ -160,7 +160,8 @@ class GeminiLive:
     name = "gemini"
     URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     MODEL = os.getenv("LIVE_GEMINI_MODEL", "gemini-4-live")
-    VOICE = os.getenv("LIVE_GEMINI_VOICE")
+    # Fixed, so the pre-generated opening (live_openings.py) matches the call.
+    VOICE = os.getenv("LIVE_GEMINI_VOICE", "Zephyr")
     LANGUAGE_CODES = {"kn": "kn-IN", "ta": "ta-IN"}
 
     def __init__(self, lang):
@@ -169,12 +170,9 @@ class GeminiLive:
         self._resample_state = None
 
     def setup_event(self):
-        speech: dict = {"languageCode": self.LANGUAGE_CODES[self.lang]}
-        if self.VOICE:
-            speech["voiceConfig"] = {"prebuiltVoiceConfig": {"voiceName": self.VOICE}}
         return {"setup": {
             "model": f"models/{self.MODEL}",
-            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech},
+            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": self.speech_config()},
             "systemInstruction": {"parts": [{"text": live_prompts.instructions(self.lang, self.name)}]},
             "tools": [{"functionDeclarations": [
                 # With NON_BLOCKING calls the model repeated its whole reply
@@ -188,6 +186,10 @@ class GeminiLive:
             # The docs recommend 500-800 ms of silence to end a turn.
             "realtimeInputConfig": {"automaticActivityDetection": {"silenceDurationMs": 700, "prefixPaddingMs": 200}},
         }}
+
+    def speech_config(self):
+        return {"languageCode": self.LANGUAGE_CODES[self.lang],
+                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.VOICE}}}
 
     async def connect(self):
         self.ws = await websockets.connect(
