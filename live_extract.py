@@ -203,7 +203,7 @@ def portal_rows(stream_sid, status, started_at, ended_at, turns, extraction, urg
         if extraction["urgent"]["flag"] and extraction["urgent"]["note"]:
             notes.append(f"Urgent: {extraction['urgent']['note']}")
         if extraction["work_observed"]:
-            notes.append(f"Work observed: {'; '.join(extraction['work_observed'])}")
+            notes.append(f"Work observed: {'; '.join(item.rstrip('. ') for item in extraction['work_observed'])}")
         if extraction["quotes"]:
             notes.append(f"Quotes: {' | '.join(extraction['quotes'])}")
     notes += [f"Urgent (in call): {note}" for note in urgent_notes]

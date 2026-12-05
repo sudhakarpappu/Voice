@@ -16,7 +16,7 @@ VALID = {
     "urgent": {"flag": True, "note": "A child has not come for two weeks; family may be moving.", "confidence": "medium", "quote": "ரெண்டு வாரமா வரல"},
     "narrative": "The facilitator held three classes.\nTwelve children came to each.",
     "quotes": ["முதல் தடவை கவிதா படிச்சா"],
-    "work_observed": ["teaching letters", "visiting a family"],
+    "work_observed": ["teaching letters.", "visiting a family"],
     "missing": [],
     "child_names": ["கவிதா"],
 }

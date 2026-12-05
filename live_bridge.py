@@ -284,6 +284,9 @@ class LiveCall:
         self.log(f"[BARGE-IN] {why}; cleared {dropped:.2f}s of bot audio.")
 
     async def play_opening(self):
+        # The engines do not hear the opening clip, so it is added to the
+        # transcript here: the extraction and the portal need the question.
+        self.add_transcript("bot", live_prompts.OPENING_TEXT[self.lang])
         self.player.enqueue(self.opening)
         while self.player.busy():
             await asyncio.sleep(0.05)

@@ -315,7 +315,8 @@ def test_call_end_to_end_with_a_fake_engine():
     assert record["facts"]["sessions"]["value"] == "3"
     assert record["metrics"]["barge_ins"] == 1
     assert record["metrics"]["reply_gaps_s"], "reply latency not measured"
-    assert record["transcript"][0] == {"role": "facilitator", "t": record["transcript"][0]["t"], "text": "மூணு கிளாஸ் எடுத்தேன்"}
+    assert record["transcript"][0]["role"] == "bot" and "எப்படி போச்சு?" in record["transcript"][0]["text"]
+    assert record["transcript"][1] == {"role": "facilitator", "t": record["transcript"][1]["t"], "text": "மூணு கிளாஸ் எடுத்தேன்"}
     assert record["portal"]["feedback"]["classes"] == 3
     assert record["portal"]["calls"]["staff_note"].startswith("Call summary: Took three classes.")
     assert record["portal"]["calls"]["needs_review"] is True
@@ -324,6 +325,7 @@ def test_call_end_to_end_with_a_fake_engine():
     assert saved[1][1] == ("sid-live-1", "completed")
     assert saved[2][2] == {"urgent": False, "needs_review": True}
     assert saved[3][1] == ("sid-live-1", {"classes": 3}), "null fields must not overwrite"
+    assert saved[4][1][1][0]["question_text"].endswith("எப்படி போச்சு?")
     assert saved[4][1][1][0]["raw_transcript"] == "மூணு கிளாஸ் எடுத்தேன்"
     print("test_call_end_to_end_with_a_fake_engine PASS")
 
