@@ -4,7 +4,7 @@ import type { Dataset, ImpactCall } from "./impact-metrics";
 
 export function impactEnabled() {
   const url = process.env.DATABASE_URL;
-  if (!url || process.env.VERCEL_ENV === "production") return false;
+  if (!url) return false;
   try {
     const database = new URL(url);
     return ["postgres:", "postgresql:"].includes(database.protocol) && database.pathname === "/vismaye_live_test";

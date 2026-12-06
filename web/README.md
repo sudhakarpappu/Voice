@@ -46,12 +46,12 @@ The easiest way to deploy your Next.js app is to use the [Vercel Platform](https
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
 
-## Funder impact preview
+## Funder impact portal
 
 The impact overview and check-in drill-down run when `DATABASE_URL` points to
-`vismaye_live_test`, outside Vercel production. The overview defaults to
-fictional demo data. **Real calls only** shows the recorded calls in the test
-database. The staff call log and review queue use their existing internal login.
+`vismaye_live_test`, including on the dedicated funder deployment. The overview
+defaults to fictional demo data. **Real calls only** shows recorded calls in the
+test database. The staff call log and review queue use their existing internal login.
 
 From `web/`, initialize the test-only reporting table and seed the demo:
 
@@ -61,8 +61,9 @@ node --env-file=/path/to/test-db.env scripts/seed-impact-demo.mjs
 
 The file supplies `TEST_DATABASE_URL`. The script checks the database name on
 both the client and server, and rerunning it updates only the reserved
-`impact-demo-` call records. Set the web preview’s `DATABASE_URL` and
-`INTERNAL_PASSWORD` as per-deployment overrides.
+`impact-demo-` call records. Set `DATABASE_URL` and `INTERNAL_PASSWORD` on the
+dedicated funder project. For the existing web project, use per-deployment
+overrides on test previews.
 
 ### Reporting definitions
 
